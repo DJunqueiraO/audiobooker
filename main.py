@@ -6,6 +6,7 @@ import json
 import copy
 import os
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,7 @@ IVONA_PACKAGE_PATH = APP_ROOT / "voices" / "IVONA" / "IVONA 2 Voice"
 IVONA_WINE_PREFIX = Path(
     os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
 ) / "text-reader" / "wineprefix-ivona"
+BALABOLKA_WINE_PREFIX = Path.home() / "wine-balabolka"
 WINE_SETTINGS_PATH = Path(
     os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")
 ) / "text-reader" / "settings.json"
@@ -64,6 +66,33 @@ def _expand_replacement(replacement: str, match: re.Match[str]) -> str:
             return token.group(0)
 
     return re.sub(r"\$(\$|&|`|'|[1-9][0-9]?)", expand, replacement)
+
+
+def _read_app_settings() -> dict[str, Any]:
+    if not WINE_SETTINGS_PATH.is_file():
+        return {}
+    settings = json.loads(WINE_SETTINGS_PATH.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict):
+        raise ValueError("Application settings must be a JSON object.")
+    return settings
+
+
+def _write_app_settings(**updates: Any) -> None:
+    settings = _read_app_settings()
+    settings.update(updates)
+    WINE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=WINE_SETTINGS_PATH.parent,
+        prefix=f".{WINE_SETTINGS_PATH.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as temporary:
+        temporary_path = Path(temporary.name)
+        json.dump(settings, temporary, indent=2)
+        temporary.write("\n")
+    os.replace(temporary_path, WINE_SETTINGS_PATH)
 
 
 def _registered_voices() -> list[dict[str, Any]]:
@@ -117,15 +146,14 @@ def _wine_path(path: str | Path, direction: str) -> str:
 
 
 def _configured_wine_prefix() -> Path | None:
-    if not WINE_SETTINGS_PATH.is_file():
-        return None
     try:
-        settings = json.loads(WINE_SETTINGS_PATH.read_text(encoding="utf-8"))
-        prefix = settings["winePrefix"]
+        prefix = _read_app_settings().get("winePrefix")
+        if prefix is None:
+            return None
         if not isinstance(prefix, str) or not prefix.strip():
             raise ValueError("The configured Wine prefix must be a non-empty path.")
         return Path(prefix).expanduser()
-    except (OSError, KeyError, json.JSONDecodeError, TypeError, ValueError) as error:
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
         raise RuntimeError(f"Could not read Wine settings: {error}") from error
 
 
@@ -133,12 +161,23 @@ def _ivona_wine_prefix() -> Path:
     configured = _configured_wine_prefix()
     if configured is not None:
         return configured
-    if IVONA_WINE_PREFIX.is_dir():
-        return IVONA_WINE_PREFIX
     configured = os.environ.get("WINEPREFIX")
     if configured:
         return Path(configured).expanduser()
+    if BALABOLKA_WINE_PREFIX.is_dir():
+        return BALABOLKA_WINE_PREFIX
+    if IVONA_WINE_PREFIX.is_dir():
+        return IVONA_WINE_PREFIX
     return Path.home() / ".wine"
+
+
+def _is_wine_prefix(path: Path) -> bool:
+    return (
+        path.is_dir()
+        and (path / "drive_c").is_dir()
+        and (path / "system.reg").is_file()
+        and (path / "user.reg").is_file()
+    )
 
 
 def setup_ivona_wine_prefix(source_prefix: str | Path | None = None) -> Path:
@@ -639,6 +678,10 @@ class DesktopApi:
         self.preview_audio_path: Path | None = None
         self.preview_native = False
         self.preview_deadline = 0.0
+        self.preview_paused = False
+        self.preview_preparing = False
+        self.preview_error: str | None = None
+        self.preview_request_id = 0
         self.filter_options: dict[str, Any] = {}
         self.section_edits: dict[int, dict[str, Any]] = {}
         self.document_undo: list[dict[int, dict[str, Any]]] = []
@@ -655,7 +698,16 @@ class DesktopApi:
         return {
             "pronunciations": pronunciations,
             "pronunciationError": pronunciation_error,
+            "isLinux": sys.platform.startswith("linux"),
+            "theme": _read_app_settings().get("theme", "dark"),
+            "winePrefix": str(_ivona_wine_prefix()) if sys.platform.startswith("linux") else "",
         }
+
+    def set_theme(self, theme: str) -> dict[str, str]:
+        if theme not in {"dark", "light"}:
+            raise ValueError("Theme must be either 'dark' or 'light'.")
+        _write_app_settings(theme=theme)
+        return {"theme": theme}
 
     def check_voice(self) -> dict[str, Any]:
         voices, voice_error = _combine_voice_options()
@@ -670,9 +722,25 @@ class DesktopApi:
         }
 
     def get_wine_settings(self) -> dict[str, str]:
+        if not sys.platform.startswith("linux"):
+            raise RuntimeError("Wine prefix settings are available only on Linux.")
         return {"winePrefix": str(_ivona_wine_prefix())}
 
+    def set_wine_prefix(self, prefix_path: str) -> dict[str, str]:
+        if not sys.platform.startswith("linux"):
+            raise RuntimeError("Wine prefix settings are available only on Linux.")
+        prefix = Path(prefix_path).expanduser().resolve()
+        if not _is_wine_prefix(prefix):
+            raise ValueError(
+                "The selected folder is not a Wine prefix. It must contain "
+                "system.reg, user.reg, and drive_c."
+            )
+        _write_app_settings(winePrefix=str(prefix))
+        return {"winePrefix": str(prefix)}
+
     def select_wine_prefix(self) -> dict[str, Any]:
+        if not sys.platform.startswith("linux"):
+            raise RuntimeError("Wine prefix settings are available only on Linux.")
         if not self.window:
             raise RuntimeError("The application window is not ready.")
         try:
@@ -685,23 +753,10 @@ class DesktopApi:
         )
         if not selected:
             return {"cancelled": True}
-        prefix = Path(selected[0]).expanduser().resolve()
-        if not prefix.is_dir() or not all(
-            (prefix / marker).is_file()
-            for marker in ("system.reg", "user.reg")
-        ) or not (prefix / "drive_c").is_dir():
-            raise ValueError(
-                "The selected folder is not a Wine prefix. Choose a folder containing "
-                "system.reg, user.reg, and drive_c."
-            )
-        WINE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = WINE_SETTINGS_PATH.with_suffix(".tmp")
-        temporary_path.write_text(
-            json.dumps({"winePrefix": str(prefix)}, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary_path, WINE_SETTINGS_PATH)
-        return {"cancelled": False, "winePrefix": str(prefix)}
+        return {
+            "cancelled": False,
+            **self.set_wine_prefix(selected[0]),
+        }
 
     def open_pdf(self) -> dict[str, Any]:
         if not self.window:
@@ -807,6 +862,35 @@ class DesktopApi:
         for section_index in range(section_count):
             sections.append(self.get_section(section_index)["text"])
         return {"text": "\n\n".join(text for text in sections if text)}
+
+    def get_document_text_from_section(
+        self, section_index: int, character_offset: int
+    ) -> dict[str, str]:
+        if not self.pages:
+            raise ValueError("Open a PDF before narrating a document.")
+        self._section_bounds(section_index)
+        sections = [
+            self.get_section(index)["text"]
+            for index in range((len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION)
+        ]
+        document_parts: list[str] = []
+        current_offset = 0
+        start_offset: int | None = None
+        for index, section_text in enumerate(sections):
+            if not section_text:
+                if index == section_index:
+                    start_offset = current_offset
+                continue
+            if document_parts:
+                current_offset += 2
+            if index == section_index:
+                start_offset = current_offset + min(max(0, character_offset), len(section_text))
+            document_parts.append(section_text)
+            current_offset += len(section_text)
+        document_text = "\n\n".join(document_parts)
+        if start_offset is None:
+            start_offset = len(document_text)
+        return {"text": document_text[start_offset:]}
 
     def find_document(self, query: str, regex: bool = False) -> dict[str, Any]:
         if not query:
@@ -995,8 +1079,34 @@ class DesktopApi:
         self.stop_preview()
         with tempfile.NamedTemporaryFile(prefix="text-reader-preview-", suffix=".wav", delete=False) as file:
             audio_path = Path(file.name)
+        self.preview_request_id += 1
+        request_id = self.preview_request_id
+        self.preview_audio_path = audio_path
+        self.preview_preparing = True
+        self.preview_error = None
+        self.preview_paused = False
+        worker = threading.Thread(
+            target=self._prepare_preview_audio,
+            args=(request_id, text, voice_id, int(rate), float(pitch), audio_path),
+            daemon=True,
+        )
+        worker.start()
+        return {"started": True}
+
+    def _prepare_preview_audio(
+        self,
+        request_id: int,
+        text: str,
+        voice_id: str,
+        rate: int,
+        pitch: float,
+        audio_path: Path,
+    ) -> None:
         try:
-            _build_wav(text, voice_id, int(rate), audio_path, float(pitch))
+            _build_wav(text, voice_id, rate, audio_path, pitch)
+            if request_id != self.preview_request_id:
+                audio_path.unlink(missing_ok=True)
+                return
             with wave.open(str(audio_path), "rb") as audio:
                 duration = audio.getnframes() / audio.getframerate()
 
@@ -1006,22 +1116,17 @@ class DesktopApi:
                 if afplay:
                     players.append([afplay, str(audio_path)])
             elif sys.platform.startswith("linux"):
-                paplay = shutil.which("paplay")
-                pw_play = shutil.which("pw-play")
                 ffplay = shutil.which("ffplay")
-                aplay = shutil.which("aplay")
-                if paplay:
-                    players.append([paplay, str(audio_path)])
-                if pw_play:
-                    players.append([pw_play, str(audio_path)])
                 if ffplay:
-                    players.append([ffplay, "-nodisp", "-autoexit", "-loglevel", "error", str(audio_path)])
-                if aplay:
-                    players.append([aplay, str(audio_path)])
+                    players.append(
+                        [ffplay, "-nodisp", "-autoexit", "-loglevel", "error", "-i", str(audio_path)]
+                    )
             else:
                 ffplay = shutil.which("ffplay")
                 if ffplay:
-                    players.append([ffplay, "-nodisp", "-autoexit", "-loglevel", "error", str(audio_path)])
+                    players.append(
+                        [ffplay, "-nodisp", "-autoexit", "-loglevel", "error", "-i", str(audio_path)]
+                    )
 
             player_error = ""
             for command in players:
@@ -1030,16 +1135,25 @@ class DesktopApi:
                         command,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
+                        stdin=subprocess.PIPE if sys.platform.startswith("linux") else subprocess.DEVNULL,
                     )
                 except OSError as error:
                     player_error = str(error)
                     continue
                 time.sleep(0.1)
                 if process.poll() is None or process.returncode == 0:
+                    if request_id != self.preview_request_id:
+                        if process.poll() is None:
+                            process.terminate()
+                            process.wait()
+                        audio_path.unlink(missing_ok=True)
+                        return
                     self.preview_process = process
                     self.preview_audio_path = audio_path
+                    self.preview_paused = False
+                    self.preview_preparing = False
                     threading.Thread(target=self._cleanup_preview_process, args=(process, audio_path), daemon=True).start()
-                    return {"started": True}
+                    return
                 _, error = process.communicate()
                 if process.returncode:
                     player_error = error.decode(errors="replace").strip()
@@ -1055,24 +1169,32 @@ class DesktopApi:
                 except (ImportError, RuntimeError) as error:
                     player_error = str(error)
                 else:
+                    if request_id != self.preview_request_id:
+                        winsound.PlaySound(None, 0)
+                        audio_path.unlink(missing_ok=True)
+                        return
                     self.preview_audio_path = audio_path
                     self.preview_native = True
+                    self.preview_preparing = False
                     self.preview_deadline = time.monotonic() + duration
                     cleanup = threading.Timer(
                         duration + 1, self._cleanup_native_preview, args=(audio_path,)
                     )
                     cleanup.daemon = True
                     cleanup.start()
-                    return {"started": True}
+                    return
 
-            supported = "FFplay, paplay, or aplay" if sys.platform.startswith("linux") else (
+            supported = "FFplay with audio output enabled" if sys.platform.startswith("linux") else (
                 "afplay" if sys.platform == "darwin" else "FFplay or Windows audio playback"
             )
             detail = f" {player_error}" if player_error else ""
             raise RuntimeError(f"Audio preview could not start. Install or enable {supported}.{detail}")
-        except Exception:
+        except Exception as error:
             audio_path.unlink(missing_ok=True)
-            raise
+            if request_id == self.preview_request_id:
+                self.preview_preparing = False
+                self.preview_audio_path = None
+                self.preview_error = str(error)
 
     def _cleanup_preview_process(self, process: subprocess.Popen[bytes], audio_path: Path) -> None:
         process.wait()
@@ -1080,6 +1202,8 @@ class DesktopApi:
         if self.preview_process is process:
             self.preview_process = None
             self.preview_audio_path = None
+            self.preview_paused = False
+            self.preview_preparing = False
 
     def _cleanup_native_preview(self, audio_path: Path) -> None:
         audio_path.unlink(missing_ok=True)
@@ -1087,15 +1211,54 @@ class DesktopApi:
             self.preview_native = False
             self.preview_audio_path = None
 
-    def is_preview_playing(self) -> dict[str, bool]:
+    def is_preview_playing(self) -> dict[str, Any]:
         if self.preview_native and time.monotonic() >= self.preview_deadline:
             self.preview_native = False
-        return {
-            "playing": self.preview_native
-            or bool(self.preview_process and self.preview_process.poll() is None)
+        process_playing = bool(self.preview_process and self.preview_process.poll() is None)
+        status = {
+            "playing": self.preview_native or process_playing,
+            "paused": process_playing and self.preview_paused,
+            "preparing": self.preview_preparing,
+            "error": self.preview_error,
         }
+        self.preview_error = None
+        return status
+
+    def pause_preview(self) -> dict[str, bool]:
+        process = self.preview_process
+        if not process or process.poll() is not None or not process.stdin:
+            raise RuntimeError("The current audio player does not support pausing.")
+        if not self.preview_paused:
+            try:
+                if sys.platform.startswith("linux"):
+                    os.kill(process.pid, signal.SIGSTOP)
+                else:
+                    process.stdin.write(b"p")
+                    process.stdin.flush()
+            except (BrokenPipeError, OSError, ProcessLookupError) as error:
+                raise RuntimeError(f"Could not pause audio playback: {error}") from error
+            self.preview_paused = True
+        return {"paused": True}
+
+    def resume_preview(self) -> dict[str, bool]:
+        process = self.preview_process
+        if not process or process.poll() is not None or not process.stdin:
+            raise RuntimeError("There is no paused audio playback to resume.")
+        if self.preview_paused:
+            try:
+                if sys.platform.startswith("linux"):
+                    os.kill(process.pid, signal.SIGCONT)
+                else:
+                    process.stdin.write(b"p")
+                    process.stdin.flush()
+            except (BrokenPipeError, OSError, ProcessLookupError) as error:
+                raise RuntimeError(f"Could not resume audio playback: {error}") from error
+            self.preview_paused = False
+        return {"paused": False}
 
     def stop_preview(self) -> dict[str, bool]:
+        self.preview_request_id += 1
+        was_preparing = self.preview_preparing
         process = self.preview_process
         if process and process.poll() is None:
             process.terminate()
@@ -1111,8 +1274,13 @@ class DesktopApi:
             winsound.PlaySound(None, 0)
         self.preview_native = False
         self.preview_deadline = 0.0
-        if self.preview_audio_path:
+        self.preview_paused = False
+        self.preview_preparing = False
+        self.preview_error = None
+        if self.preview_audio_path and not was_preparing:
             self.preview_audio_path.unlink(missing_ok=True)
+            self.preview_audio_path = None
+        elif was_preparing:
             self.preview_audio_path = None
         return {"stopped": True}
 

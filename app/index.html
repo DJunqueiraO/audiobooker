@@ -10,7 +10,16 @@
   <div class="shell">
     <aside class="sidebar">
       <a class="brand" href="#" aria-label="Text Reader home">
-        <span class="brand-mark">T</span>
+        <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <g stroke="#2563EB" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M26 11 21 15h-4v6h4l5 4V11Z" fill="#DBEAFE"/>
+            <path d="M31 14.5c1.8 2 1.8 5 0 7M35.5 11.5c3.5 3.5 3.5 9.5 0 13"/>
+          </g>
+          <g stroke="#1E293B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="14" y="30" width="36" height="26" rx="4" fill="#F8FAFC"/>
+            <path d="M21 38h22M21 44h22M21 50h13"/>
+          </g>
+        </svg>
         <span>text<span class="brand-light">reader</span><small>PDF voice studio</small></span>
       </a>
       <div class="nav-label">WORKSPACE</div>
@@ -30,8 +39,9 @@
         <div><div class="eyebrow" id="page-eyebrow">YOUR WORKSPACE</div><h1 id="page-title">Text editor</h1></div>
         <div class="top-actions">
           <button class="button button-quiet" id="open-pdf"><span>＋</span> Open PDF</button>
-          <button class="icon-button settings-button" id="open-settings" title="Settings" aria-label="Settings">⚙</button>
-          <div class="avatar">TR</div>
+          <button class="icon-button settings-button" id="open-settings" title="Settings" aria-label="Settings">
+            <svg viewBox="0 0 64 64" aria-hidden="true"><path d="m57.6 28.5-5.3-.9a21 21 0 0 0-1.9-4.6l3.4-4.2a2.6 2.6 0 0 0-.2-3.7l-3.3-3.3a2.6 2.6 0 0 0-3.7-.2l-4.2 3.4a21 21 0 0 0-4.6-1.9l-.9-5.3A2.9 2.9 0 0 0 34 5.4h-4.7a2.9 2.9 0 0 0-2.9 2.4l-.9 5.3a21 21 0 0 0-4.6 1.9l-4.2-3.4a2.6 2.6 0 0 0-3.7.2l-3.3 3.3a2.6 2.6 0 0 0-.2 3.7l3.4 4.2a21 21 0 0 0-1.9 4.6l-5.3.9a2.9 2.9 0 0 0-2.4 2.9v4.7a2.9 2.9 0 0 0 2.4 2.9l5.3.9a21 21 0 0 0 1.9 4.6l-3.4 4.2a2.6 2.6 0 0 0 .2 3.7l3.3 3.3a2.6 2.6 0 0 0 3.7.2l4.2-3.4a21 21 0 0 0 4.6 1.9l.9 5.3a2.9 2.9 0 0 0 2.9 2.4H34a2.9 2.9 0 0 0 2.9-2.4l.9-5.3a21 21 0 0 0 4.6-1.9l4.2 3.4a2.6 2.6 0 0 0 3.7-.2l3.3-3.3a2.6 2.6 0 0 0 .2-3.7l-3.4-4.2a21 21 0 0 0 1.9-4.6l5.3-.9a2.9 2.9 0 0 0 2.4-2.9v-4.7a2.9 2.9 0 0 0-2.4-2.9ZM32 44a12 12 0 1 1 0-24 12 12 0 0 1 0 24Zm0-6a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z"/></svg>
+          </button>
         </div>
       </header>
 
@@ -68,7 +78,7 @@
           </div>
           <div class="export-actions">
             <button class="button button-muted" id="export-text">↓ &nbsp;Save as TXT</button>
-            <button class="button button-muted" id="play-audio" title="Play narration preview"><span>▶</span> Play</button>
+            <button class="button button-muted" id="play-audio" title="Read the text aloud with IVONA Ricardo"><span>▶</span> Play text</button>
             <button class="button button-primary" id="export-audio"><span>↓</span> Export MP3</button>
           </div>
         </div>
@@ -111,10 +121,15 @@
       <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="settings-dialog">
           <div class="dialog-heading"><div><div class="eyebrow">APPLICATION</div><h2 id="settings-title">Settings</h2></div><button class="close-button" id="close-settings" aria-label="Close settings">×</button></div>
-          <div class="settings-card wine-settings-card">
+          <div class="settings-card appearance-settings-card">
+            <div class="card-heading"><div><h3>Appearance</h3><p>Choose the application color theme.</p></div></div>
+            <label class="theme-field" for="theme-select">Theme<select id="theme-select"><option value="dark">Dark mode</option><option value="light">Light mode</option></select></label>
+          </div>
+          <div class="settings-card wine-settings-card" id="wine-settings-card">
             <div class="card-heading"><div><h3>IVONA Wine instance</h3><p>Select the Wine prefix where SAPI5 and IVONA Ricardo are installed.</p></div></div>
-            <div class="wine-prefix-path" id="wine-prefix-path">Loading Wine prefix…</div>
-            <div class="dialog-actions"><button class="button button-muted" id="choose-wine-prefix">Choose Wine prefix</button><button class="button button-primary" id="check-wine-voice">Check voice</button></div>
+            <label class="wine-prefix-label" for="wine-prefix-input">Wine prefix folder</label>
+            <input class="wine-prefix-input" id="wine-prefix-input" type="text" spellcheck="false" placeholder="/home/username/wine-balabolka">
+            <div class="dialog-actions"><button class="button button-muted" id="choose-wine-prefix">Browse…</button><button class="button button-muted" id="save-wine-prefix">Use this prefix</button><button class="button button-primary" id="check-wine-voice">Check voice</button></div>
             <p class="wine-settings-status" id="wine-settings-status" role="status">A Wine prefix must contain system.reg, user.reg, and drive_c.</p>
           </div>
         </div>

@@ -24,9 +24,15 @@ Wine starts; failures are shown below the voice selector. The app does not
 register DLLs, install SAPI, or bypass IVONA activation. During Wine-prefix
 setup, matching runtime files from `voices/` are copied into the registered
 IVONA installation path without overwriting existing files.
-Use the gear button in the application header to choose which Wine prefix
-provides SAPI5 and IVONA; the selection is saved in
-`~/.config/text-reader/settings.json` (or `$XDG_CONFIG_HOME`).
+Use the gear button in the application header to enter or browse for the Wine
+prefix that provides SAPI5 and IVONA, then select **Use this prefix**. The
+selection is saved in
+`~/.config/text-reader/settings.json` (or `$XDG_CONFIG_HOME`). This Wine
+configuration is shown only on Linux. The same settings dialog lets you switch
+between dark and light appearance; dark mode is the default.
+
+On Linux, if `~/wine-balabolka` exists, it is the default IVONA prefix; otherwise
+the app uses `WINEPREFIX` or its dedicated prefix when configured.
 
 ## Install and run
 
@@ -81,8 +87,13 @@ each cursor. Standard selection, copy, and paste behavior is retained.
 
 ## Narration and exports
 
-Choose IVONA Ricardo and adjust the speed and pitch before playing a preview or
-exporting an MP3. Preview creates a WAV and uses a native audio player; it does
+Choose IVONA Ricardo and adjust the speed and pitch before playing the text or
+exporting an MP3. Place the editor cursor where reading should begin, then click
+**Play text**. The button changes to **Pause** during playback and **Resume**
+while paused; during speech generation it offers **Cancel preparing**. Synthesis
+runs in the background so large selections do not block the interface, and
+generation failures are reported in the app. Play creates a WAV with the
+selected voice and starts FFplay; the button lights up while reading. It does
 not ask for an export location. MP3 export requires FFmpeg. Speed is set in
 SAPI; pitch is adjusted by FFmpeg.
 Pause markers such as `[PAUSE: 0.1]` insert silence of the requested duration

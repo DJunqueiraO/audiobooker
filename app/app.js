@@ -20,6 +20,9 @@ const state = {
   hasEdits: false,
   cursors: [],
   previewPlaying: false,
+  previewPaused: false,
+  previewPreparing: false,
+  cursorOffset: 0,
   voiceCheckId: 0,
 };
 let toastTimer;
@@ -30,6 +33,13 @@ function notify(message, error = false) {
   toast.classList.remove("hidden");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.add("hidden"), 3600);
+}
+
+function applyTheme(theme) {
+  const selectedTheme = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = selectedTheme;
+  const themeSelect = $("#theme-select");
+  if (themeSelect) themeSelect.value = selectedTheme;
 }
 
 function editorText() {
@@ -270,6 +280,12 @@ function selectionOffsets() {
   const start = offsetAtPoint(range.startContainer, range.startOffset);
   const end = offsetAtPoint(range.endContainer, range.endOffset);
   return { start: Math.min(start, end), end: Math.max(start, end) };
+}
+
+function updateReadingCursor() {
+  const selection = window.getSelection();
+  if (!selection || !selection.rangeCount || !editor.contains(selection.anchorNode)) return;
+  state.cursorOffset = offsetAtPoint(selection.anchorNode, selection.anchorOffset);
 }
 
 function setSelection(start, end = start) {
@@ -675,7 +691,7 @@ function narrationSettings(sourceText) {
     rate: Math.round(200 * Number($("#rate-slider").value)),
     pitch: Number($("#pitch-slider").value),
   };
-}-
+}
 
 async function exportAudio() {
   try {
@@ -693,29 +709,75 @@ async function exportAudio() {
 }
 
 async function togglePreview() {
-  if (state.previewPlaying) {
+  if (state.previewPreparing) {
     try {
       await window.pywebview.api.stop_preview();
+      state.previewPreparing = false;
       state.previewPlaying = false;
+      state.previewPaused = false;
+      updatePreviewButton();
+      notify("Voice preparation cancelled.");
+    } catch (error) {
+      notify(error.message || String(error), true);
+    }
+    return;
+  }
+  if (state.previewPlaying && !state.previewPaused) {
+    try {
+      await window.pywebview.api.pause_preview();
+      state.previewPaused = true;
       updatePreviewButton();
     } catch (error) {
       notify(error.message || String(error), true);
     }
     return;
   }
+  if (state.previewPlaying && state.previewPaused) {
+    try {
+      await window.pywebview.api.resume_preview();
+      state.previewPaused = false;
+      updatePreviewButton();
+    } catch (error) {
+      notify(error.message || String(error), true);
+    }
+    return;
+  }
+  state.previewPreparing = true;
+  updatePreviewButton();
+  const selection = window.getSelection();
+  const readingOffset = selection?.rangeCount && editor.contains(selection.anchorNode)
+    ? selectionOffsets().start
+    : state.cursorOffset;
+  let previewRequested = false;
   try {
     await syncCurrentSection();
-    const text = state.totalPages
-      ? (await window.pywebview.api.get_document_text()).text
-      : editorText();
-    if (!text.trim()) return notify("Add or load text before playing a preview.", true);
+    let text;
+    if (state.totalPages) {
+      const codePointOffset = Array.from(editorText().slice(0, readingOffset)).length;
+      text = (await window.pywebview.api.get_document_text_from_section(
+        state.sectionIndex,
+        codePointOffset,
+      )).text;
+    } else {
+      text = editorText().slice(readingOffset);
+    }
+    if (!text.trim()) return notify("There is no text after the cursor to read.", true);
     const settings = narrationSettings(text);
-    await window.pywebview.api.preview_audio(settings.text, settings.voice, settings.rate, settings.pitch);
-    state.previewPlaying = true;
+    const result = await window.pywebview.api.preview_audio(settings.text, settings.voice, settings.rate, settings.pitch);
+    if (!result.started) throw new Error("IVONA preview could not be started.");
+    previewRequested = true;
+    state.previewPlaying = false;
+    state.previewPreparing = true;
+    state.previewPaused = false;
     updatePreviewButton();
-    notify("Preview is playing. Click Stop preview to stop it.");
+    notify("Preparing IVONA audio. Large text selections can take a while to synthesize.");
   } catch (error) {
     notify(error.message || String(error), true);
+  } finally {
+    if (!previewRequested) {
+      state.previewPreparing = false;
+      updatePreviewButton();
+    }
   }
 }
 
@@ -763,7 +825,7 @@ async function checkConfiguredVoice() {
     const result = await window.pywebview.api.check_voice();
     if (checkId !== state.voiceCheckId) return;
     renderVoiceOptions(result);
-    if (result.winePrefix) $("#wine-prefix-path").textContent = result.winePrefix;
+    if (result.winePrefix) $("#wine-prefix-input").value = result.winePrefix;
     const voice = (result.voices || []).find((item) => item.id === "ivona:ricardo");
     $("#wine-settings-status").textContent = voice?.available
       ? "IVONA Ricardo is available in this Wine instance."
@@ -777,13 +839,32 @@ async function checkConfiguredVoice() {
 
 async function openSettings() {
   $("#settings-modal").classList.remove("hidden");
+  if ($("#wine-settings-card").classList.contains("hidden")) return;
   $("#wine-settings-status").textContent = "Loading selected Wine prefix…";
   try {
     const settings = await window.pywebview.api.get_wine_settings();
-    $("#wine-prefix-path").textContent = settings.winePrefix;
-    $("#wine-settings-status").textContent = "Choose the Wine prefix containing the registered IVONA voice.";
+    $("#wine-prefix-input").value = settings.winePrefix;
+    $("#wine-settings-status").textContent = "Choose a prefix that contains the registered IVONA voice.";
   } catch (error) {
     $("#wine-settings-status").textContent = error.message || String(error);
+  }
+}
+
+async function saveWinePrefix() {
+  const input = $("#wine-prefix-input");
+  const button = $("#save-wine-prefix");
+  button.disabled = true;
+  $("#wine-settings-status").textContent = "Validating Wine prefix…";
+  try {
+    const result = await window.pywebview.api.set_wine_prefix(input.value);
+    input.value = result.winePrefix;
+    $("#wine-settings-status").textContent = "Wine prefix saved. Checking IVONA Ricardo…";
+    await checkConfiguredVoice();
+  } catch (error) {
+    $("#wine-settings-status").textContent = error.message || String(error);
+    notify(error.message || String(error), true);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -797,7 +878,7 @@ async function chooseWinePrefix() {
       $("#wine-settings-status").textContent = "No Wine prefix was selected.";
       return;
     }
-    $("#wine-prefix-path").textContent = result.winePrefix;
+    $("#wine-prefix-input").value = result.winePrefix;
     await checkConfiguredVoice();
   } catch (error) {
     $("#wine-settings-status").textContent = error.message || String(error);
@@ -820,8 +901,24 @@ function showVoiceError(message) {
 
 function updatePreviewButton() {
   const button = $("#play-audio");
-  button.innerHTML = state.previewPlaying ? "<span>■</span> Stop preview" : "<span>▶</span> Play";
-  button.title = state.previewPlaying ? "Stop narration preview" : "Play narration preview";
+  button.disabled = false;
+  button.classList.toggle("is-playing", state.previewPlaying && !state.previewPaused);
+  button.classList.toggle("is-paused", state.previewPaused);
+  button.innerHTML = state.previewPreparing
+    ? "<span>×</span> Cancel preparing"
+    : state.previewPaused
+    ? "<span>▶</span> Resume reading"
+    : state.previewPlaying
+      ? "<span>Ⅱ</span> Pause"
+    : "<span>▶</span> Play text";
+  button.title = state.previewPreparing
+    ? "Cancel IVONA speech synthesis"
+    : state.previewPaused
+    ? "Resume reading from the paused position"
+    : state.previewPlaying
+      ? "Pause reading"
+      : "Read aloud from the editor cursor with IVONA Ricardo";
+  button.setAttribute("aria-label", button.title);
 }
 
 function applyMultiCursorEdit(inputType, data) {
@@ -884,7 +981,22 @@ $("#settings-modal").addEventListener("click", (event) => {
   if (event.target === $("#settings-modal")) $("#settings-modal").classList.add("hidden");
 });
 $("#choose-wine-prefix").addEventListener("click", chooseWinePrefix);
+$("#save-wine-prefix").addEventListener("click", saveWinePrefix);
+$("#wine-prefix-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") saveWinePrefix();
+});
 $("#check-wine-voice").addEventListener("click", checkConfiguredVoice);
+$("#theme-select").addEventListener("change", async (event) => {
+  const previousTheme = document.documentElement.dataset.theme || "dark";
+  const selectedTheme = event.target.value;
+  applyTheme(selectedTheme);
+  try {
+    await window.pywebview.api.set_theme(selectedTheme);
+  } catch (error) {
+    applyTheme(previousTheme);
+    notify(error.message || String(error), true);
+  }
+});
 $("#apply-filters").addEventListener("click", applyFilters);
 $("#section-previous").addEventListener("click", () => loadSection(state.sectionIndex - 1));
 $("#section-next").addEventListener("click", () => loadSection(state.sectionIndex + 1));
@@ -899,6 +1011,11 @@ $("#style-list").addEventListener("change", (event) => {
 $("#export-text").addEventListener("click", () => saveText("filtered-text.txt", true));
 $("#export-audio").addEventListener("click", exportAudio);
 $("#play-audio").addEventListener("click", togglePreview);
+document.addEventListener("selectionchange", updateReadingCursor);
+editor.addEventListener("click", updateReadingCursor);
+editor.addEventListener("keyup", updateReadingCursor);
+editor.addEventListener("mouseup", updateReadingCursor);
+editor.addEventListener("input", updateReadingCursor);
 $("#rate-slider").addEventListener("input", (event) => $("#rate-value").textContent = `${Number(event.target.value).toFixed(1)}×`);
 $("#pitch-slider").addEventListener("input", (event) => $("#pitch-value").textContent = `${Number(event.target.value).toFixed(2)}×`);
 $("#find-toggle").addEventListener("click", () => setFindPanel(false));
@@ -1076,6 +1193,15 @@ window.addEventListener("pywebviewready", async () => {
 
   try {
     const result = await window.pywebview.api.initialize();
+    applyTheme(result.theme);
+    if (result.isLinux || /linux/i.test(navigator.userAgent)) {
+      $("#wine-settings-card").classList.remove("hidden");
+      $("#open-settings").classList.remove("hidden");
+      $("#wine-prefix-input").value = result.winePrefix || "";
+    } else {
+      $("#wine-settings-card").classList.add("hidden");
+      $("#open-settings").classList.add("hidden");
+    }
     state.pronunciations = result.pronunciations || [];
     renderPronunciations();
     if (result.pronunciationError) notify(`Could not read pronunciation dictionary: ${result.pronunciationError}`, true);
@@ -1083,7 +1209,13 @@ window.addEventListener("pywebviewready", async () => {
     checkConfiguredVoice();
     setInterval(async () => {
       try {
-        state.previewPlaying = (await window.pywebview.api.is_preview_playing()).playing;
+        const playback = await window.pywebview.api.is_preview_playing();
+        const wasPreparing = state.previewPreparing;
+        state.previewPlaying = playback.playing;
+        state.previewPaused = playback.paused;
+        state.previewPreparing = playback.preparing;
+        if (playback.error) notify(`IVONA preview failed: ${playback.error}`, true);
+        else if (wasPreparing && playback.playing) notify("IVONA Ricardo is reading from the cursor. Click Pause to pause or Resume to continue.");
         updatePreviewButton();
       } catch (error) {
         notify(error.message || String(error), true);
