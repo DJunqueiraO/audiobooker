@@ -123,9 +123,10 @@ bold/italic hints as editable rich-text runs where the local webview has a
 matching font available. Selecting text or placing the caret displays the
 corresponding PDF font style. Use **Filter this style** beside the font label to
 toggle that style off in the source PDF text; the editor asks before reloading
-the PDF if there are unsaved editor changes. Inserted text generally inherits
-the surrounding style; the PDF's embedded font data itself is not installed or
-embedded.
+the PDF if there are unsaved editor changes. Use `Ctrl+Z` immediately afterward
+to restore the prior filtered text and `Ctrl+Y` to reapply the filter. Inserted
+text generally inherits the surrounding style; the PDF's embedded font data
+itself is not installed or embedded.
 
 The desktop application window uses `assets/icon.svg` as its icon.
 

@@ -627,6 +627,15 @@ function filterOptions() {
   };
 }
 
+function restoreFilterOptions(options) {
+  $("#header-height").value = String(options.headerHeight ?? 0);
+  $("#footer-height").value = String(options.footerHeight ?? 0);
+  $("#style-mode").value = options.styleMode === "include" ? "include" : "exclude";
+  state.selectedStyles = new Set(options.selectedStyles || []);
+  renderStyles();
+  renderTrimPreview();
+}
+
 function sessionSnapshot() {
   const selection = window.getSelection();
   const hasEditorSelection = selection?.rangeCount && editor.contains(selection.anchorNode);
@@ -822,10 +831,13 @@ async function applyFilters(quickStyleIds = null) {
     state.editedSections.clear();
     state.sectionUndo.clear();
     state.sectionRedo.clear();
-    state.undo = [];
+    state.undo = state.undo.filter((action) => action?.type === "filter");
     state.redo = [];
+    state.undo.push({ type: "filter" });
+    if (state.undo.length > 100) state.undo.shift();
     state.hasEdits = false;
     showSection(result);
+    if (result.filterOptions) restoreFilterOptions(result.filterOptions);
     updateFontStatus(quickStyleIds);
     scheduleSessionPersist();
     notify("PDF filters applied.");
@@ -1824,11 +1836,35 @@ document.addEventListener("keydown", async (event) => {
   if (key === "f") { event.preventDefault(); setFindPanel(false); }
   else if (key === "h") { event.preventDefault(); setFindPanel(true); }
   else if (key === "s") { event.preventDefault(); saveText(event.shiftKey ? "filtered-text-copy.txt" : "filtered-text.txt", event.shiftKey); }
-  else if ((key === "z" || (key === "y" && !event.shiftKey)) && document.activeElement === editor) {
+  else if ((key === "z" || (key === "y" && !event.shiftKey))
+    && (document.activeElement === editor
+      || document.activeElement === $("#filter-current-style")
+      || document.activeElement === $("#apply-filters"))) {
     event.preventDefault();
     const source = key === "z" ? state.undo : state.redo;
     const destination = key === "z" ? state.redo : state.undo;
     if (source.length) {
+      const action = source.at(-1);
+      if (action?.type === "filter") {
+        try {
+          await syncCurrentSection();
+          const result = await window.pywebview.api[
+            key === "z" ? "undo_filter_change" : "redo_filter_change"
+          ](state.sectionIndex);
+          if (!result.changed) return;
+          source.pop();
+          destination.push({ type: "filter" });
+          restoreFilterOptions(result.filterOptions);
+          state.editedSections = new Set(result.editedSections);
+          showSection(result);
+          state.hasEdits = state.editedSections.has(state.sectionIndex);
+          updateFontStatus();
+          scheduleSessionPersist();
+        } catch (error) {
+          notify(error.message || String(error), true);
+        }
+        return;
+      }
       destination.push(editorSnapshot());
       editor.innerHTML = source.pop();
       state.lastValue = editorSnapshot();

@@ -835,6 +835,8 @@ class DesktopApi:
         self.wine_voice_start_lock = threading.Lock()
         self.wine_voice_request_id = 0
         self.filter_options: dict[str, Any] = {}
+        self.filter_undo: list[dict[str, Any]] = []
+        self.filter_redo: list[dict[str, Any]] = []
         self.pdf_path: Path | None = None
         self.section_edits: dict[int, dict[str, Any]] = {}
         self.document_undo: list[dict[int, dict[str, Any]]] = []
@@ -1117,6 +1119,8 @@ class DesktopApi:
         self.pdf_path = path.resolve()
         self.saved_text_path = None
         self.filter_options = {}
+        self.filter_undo.clear()
+        self.filter_redo.clear()
         self.section_edits.clear()
         self.document_undo.clear()
         self.document_redo.clear()
@@ -1136,6 +1140,8 @@ class DesktopApi:
         if not isinstance(filter_options, dict):
             raise ValueError("Saved PDF filters are invalid.")
         self.filter_options = _normalize_filter_options(filter_options)
+        self.filter_undo.clear()
+        self.filter_redo.clear()
         path_value = saved.get("pdfPath")
         document = None
         name = "Untitled document"
@@ -1357,6 +1363,8 @@ class DesktopApi:
         ]
         self.document_undo.clear()
         self.document_redo.clear()
+        self.filter_undo.clear()
+        self.filter_redo.clear()
 
         if not section_count:
             self.section_edits.clear()
@@ -1379,11 +1387,66 @@ class DesktopApi:
         if not self.pages:
             raise ValueError("Open a PDF before applying filters.")
         self._section_bounds(section_index)
+        self.filter_undo.append(
+            {
+                "options": copy.deepcopy(self.filter_options),
+                "edits": copy.deepcopy(self.section_edits),
+            }
+        )
+        if len(self.filter_undo) > 100:
+            self.filter_undo.pop(0)
+        self.filter_redo.clear()
         self.filter_options = _normalize_filter_options(options)
         self.section_edits.clear()
         self.document_undo.clear()
         self.document_redo.clear()
-        return self.get_section(section_index)
+        return {**self.get_section(section_index), "filterOptions": copy.deepcopy(self.filter_options)}
+
+    def undo_filter_change(self, section_index: int = 0) -> dict[str, Any]:
+        if not self.filter_undo:
+            return {"changed": False}
+        self._section_bounds(section_index)
+        self.filter_redo.append(
+            {
+                "options": copy.deepcopy(self.filter_options),
+                "edits": copy.deepcopy(self.section_edits),
+            }
+        )
+        previous = self.filter_undo.pop()
+        self.filter_options = previous["options"]
+        self.section_edits = previous["edits"]
+        self.document_undo.clear()
+        self.document_redo.clear()
+        return {
+            "changed": True,
+            "editedSections": sorted(self.section_edits),
+            "filterOptions": copy.deepcopy(self.filter_options),
+            **self.get_section(section_index),
+        }
+
+    def redo_filter_change(self, section_index: int = 0) -> dict[str, Any]:
+        if not self.filter_redo:
+            return {"changed": False}
+        self._section_bounds(section_index)
+        self.filter_undo.append(
+            {
+                "options": copy.deepcopy(self.filter_options),
+                "edits": copy.deepcopy(self.section_edits),
+            }
+        )
+        if len(self.filter_undo) > 100:
+            self.filter_undo.pop(0)
+        following = self.filter_redo.pop()
+        self.filter_options = following["options"]
+        self.section_edits = following["edits"]
+        self.document_undo.clear()
+        self.document_redo.clear()
+        return {
+            "changed": True,
+            "editedSections": sorted(self.section_edits),
+            "filterOptions": copy.deepcopy(self.filter_options),
+            **self.get_section(section_index),
+        }
 
     def get_document_text(self) -> dict[str, str]:
         if not self.pages:
