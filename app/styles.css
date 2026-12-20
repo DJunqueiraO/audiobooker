@@ -66,13 +66,14 @@ nav{display:grid;gap:5px}
 .icon-button{border:1px solid transparent;background:transparent;color:#a6a7b0;border-radius:6px;font-size:12px;padding:7px 9px}
 .icon-button:hover{border-color:var(--border);color:var(--text)}
 .icon-button span{margin-left:4px}
-.editor-card{height:min(58vh,610px);min-height:330px;display:flex;flex-direction:column;background:#111;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.editor-card{position:relative;height:min(58vh,610px);min-height:330px;display:flex;flex-direction:column;background:#111;border:1px solid var(--border);border-radius:10px;overflow:hidden}
 .editor-gutter{height:36px;padding:0 15px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #24252b;color:#777984;font-size:9px;letter-spacing:1px}
 #editor{flex:1;width:100%;overflow:auto;outline:0;background:#111;color:#d4d4db;padding:22px 24px;font:13px/1.8 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
 #editor:empty::before{content:attr(data-placeholder);color:#666872;pointer-events:none}
 #editor span[data-style-id]{font-family:inherit}
 #editor span[data-style-id]::selection{background:#554788}
 #editor span[data-style-id].style-filter-preview-target{background-color:rgba(224,65,75,.22);box-shadow:inset 0 -1px rgba(224,65,75,.55);border-radius:2px}
+.reading-caret{position:absolute;z-index:3;width:2px;min-height:1.35em;background:#4be38a;box-shadow:0 0 7px #3de780a8;pointer-events:none;border-radius:1px}
 .page-divider{height:1px;width:100%;margin:1.55em 0;border-top:1px solid #34353d;user-select:none;pointer-events:none}
 .editor-footer{height:33px;padding:0 15px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #24252b;color:#777984;font-size:10px}
 .voice-card{margin-top:17px;padding:16px 18px;display:flex;align-items:center;gap:27px;background:var(--panel);border:1px solid var(--border);border-radius:10px}
@@ -91,6 +92,7 @@ input[type=range]{width:100%;height:4px;accent-color:var(--accent);cursor:pointe
 .appearance-settings-card{margin:0 0 14px;padding:17px}
 .theme-field{display:flex;align-items:center;justify-content:space-between;margin-top:16px;color:#c5c5ce;font-size:12px}
 .theme-field select{min-width:145px;padding:8px 10px;font-size:12px}
+.continue-setting{display:inline-flex;margin-top:15px;color:#c5c6cf}
 .wine-settings-card{margin:0;padding:17px}
 .wine-prefix-label{display:block;margin:16px 0 7px;color:#a6a7b0;font-size:11px}
 .wine-prefix-input{width:100%;padding:10px 12px;font-size:11px}

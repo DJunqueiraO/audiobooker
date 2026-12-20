@@ -70,6 +70,7 @@
         <div class="editor-card">
           <div class="editor-gutter"><span>EDIT</span><span id="cursor-status">ALT + CLICK FOR MULTI-CURSOR</span></div>
           <div id="editor" contenteditable="true" role="textbox" aria-multiline="true" spellcheck="false" data-placeholder="Open a PDF to extract its text, or start typing here…"></div>
+          <div class="reading-caret hidden" id="reading-caret" aria-hidden="true"></div>
           <div class="editor-footer"><span id="word-count">0 words</span><span>Ctrl+S to save · Ctrl+Shift+S to save as</span></div>
         </div>
         <div class="voice-card">
@@ -126,7 +127,13 @@
           </div>
           <div class="style-list" id="style-list"><div class="empty-state">Font styles from your PDF will appear here.</div></div>
         </div>
-        <div class="page-actions"><button class="button button-muted" data-back="editor">Cancel</button><button class="button button-primary" id="apply-filters">Apply filters <span>→</span></button></div>
+        <div class="page-actions">
+          <div class="export-actions">
+            <button class="button button-muted" id="save-filter-profile">Save filters</button>
+            <button class="button button-muted" id="load-filter-profile">Load filters</button>
+          </div>
+          <div class="export-actions"><button class="button button-muted" data-back="editor">Cancel</button><button class="button button-primary" id="apply-filters">Apply filters <span>→</span></button></div>
+        </div>
       </section>
       </div>
 
@@ -140,7 +147,13 @@
           <div class="pronunciation-list" id="pronunciation-list"></div>
           <button class="add-row" id="add-pronunciation">＋ Add pronunciation</button>
         </div>
-        <div class="page-actions"><span class="helper-text">Saved locally as a JSON list.</span><button class="button button-primary" id="save-pronunciations">Save dictionary</button></div>
+        <div class="page-actions">
+          <span class="helper-text">Dictionaries are stored as JSON files.</span>
+          <div class="export-actions">
+            <button class="button button-muted" id="load-pronunciations">Load dictionary</button>
+            <button class="button button-primary" id="save-pronunciations">Save dictionary</button>
+          </div>
+        </div>
       </section>
       <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="settings-dialog">
@@ -148,6 +161,10 @@
           <div class="settings-card appearance-settings-card">
             <div class="card-heading"><div><h3>Appearance</h3><p>Choose the application color theme.</p></div></div>
             <label class="theme-field" for="theme-select">Theme<select id="theme-select"><option value="dark">Dark mode</option><option value="light">Light mode</option></select></label>
+          </div>
+          <div class="settings-card appearance-settings-card">
+            <div class="card-heading"><div><h3>Session</h3><p>Restore the last document, filters, and workspace when the app reopens.</p></div></div>
+            <label class="check-label continue-setting"><input type="checkbox" id="continue-where-left-off" checked> Continue where I left off</label>
           </div>
           <div class="settings-card wine-settings-card" id="wine-settings-card">
             <div class="card-heading"><div><h3>IVONA Wine instance</h3><p>Select the Wine prefix where SAPI5 and IVONA Ricardo are installed.</p></div></div>

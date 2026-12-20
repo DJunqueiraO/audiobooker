@@ -88,6 +88,14 @@ Use **Editor**, **Split**, and **Filters** in the top bar to show either pane
 alone or both side by side. The filter pane previews a PDF page with blue header
 and red footer trim guides that update as the margin values change. Use the
 page arrows or page-number field to inspect any page in the loaded PDF.
+Use **Save filters** and **Load filters** to exchange filter settings as JSON.
+The same controls on the Pronunciation page save and load pronunciation
+dictionaries as JSON.
+
+Settings are stored in the user's Text Reader configuration directory. The
+**Continue where I left off** option is enabled by default and restores the
+last PDF, edits, filter settings, voice controls, and workspace layout on the
+next launch.
 
 ## Narration and exports
 
@@ -96,7 +104,9 @@ exporting an MP3. Place the editor cursor where reading should begin, then click
 **Play text**. The button changes to **Pause** during playback and **Resume**
 while paused; **Stop** ends playback so you can choose another starting point.
 If there is no caret or selection in the editor, playback begins at the start
-of the text. During speech generation Play offers **Cancel preparing**. On
+of the text. A non-editable green reading caret follows the spoken position,
+freezes while paused, and disappears when playback stops. During speech
+generation Play offers **Cancel preparing**. On
 Linux, the app keeps one Wine/SAPI voice engine ready and synthesizes
 sentence-sized chunks as they are needed. Playback starts as soon as the first
 chunk is ready instead of waiting for a complete WAV, including when reading

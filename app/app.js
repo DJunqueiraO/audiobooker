@@ -18,11 +18,18 @@ const state = {
   documentLoaded: false,
   pagesPerSection: 50,
   workspaceMode: "editor",
+  activePage: "editor",
   previewPage: null,
   previewPageLoading: false,
   previewPageRequestId: 0,
   stylePreviewIds: [],
   currentButtonStyleIds: [],
+  continueWhereLeftOff: true,
+  restoringSession: false,
+  preferredVoice: "",
+  readingMap: null,
+  readingCaretSection: null,
+  readingSectionSwitching: false,
   editedSections: new Set(),
   hasEdits: false,
   cursors: [],
@@ -36,6 +43,8 @@ const state = {
   voiceCheckId: 0,
 };
 let toastTimer;
+let sessionPersistTimer;
+let sessionPersistChain = Promise.resolve();
 
 function notify(message, error = false) {
   toast.textContent = message;
@@ -238,6 +247,7 @@ async function loadSection(sectionIndex) {
     await syncCurrentSection();
     const result = await window.pywebview.api.get_section(sectionIndex);
     showSection(result);
+    scheduleSessionPersist();
   } catch (error) {
     notify(error.message || String(error), true);
   }
@@ -326,6 +336,7 @@ async function loadPreviewPage(pageNumber) {
     const result = await window.pywebview.api.get_page_preview(pageNumber);
     if (requestId !== state.previewPageRequestId) return;
     state.previewPage = result;
+    scheduleSessionPersist();
   } catch (error) {
     if (requestId === state.previewPageRequestId) notify(error.message || String(error), true);
   } finally {
@@ -518,6 +529,7 @@ function updateStyleFilterButton(styleIds) {
 
 function setWorkspaceMode(mode) {
   state.workspaceMode = mode;
+  state.activePage = mode;
   const workspace = $("#workspace-layout");
   workspace.classList.remove("hidden");
   workspace.dataset.mode = mode;
@@ -544,6 +556,7 @@ function setWorkspaceMode(mode) {
 
 function navigate(page) {
   if (page === "pronunciation") {
+    state.activePage = page;
     $("#workspace-layout").classList.add("hidden");
     $("#workspace-mode").classList.add("hidden");
     $("#page-pronunciation").classList.add("active");
@@ -604,6 +617,157 @@ function filterOptions() {
   };
 }
 
+function sessionSnapshot() {
+  const selection = window.getSelection();
+  const hasEditorSelection = selection?.rangeCount && editor.contains(selection.anchorNode);
+  const savedSelection = hasEditorSelection
+    ? selectionOffsets()
+    : { start: state.cursorOffset, end: state.cursorOffset };
+  return {
+    ui: {
+      theme: document.documentElement.dataset.theme || "dark",
+      voice: $("#voice-select").value,
+      rate: Number($("#rate-slider").value),
+      pitch: Number($("#pitch-slider").value),
+      workspaceMode: state.workspaceMode,
+      activePage: state.activePage,
+      sectionIndex: state.sectionIndex,
+      previewPageNumber: state.previewPage?.pageNumber || 1,
+      cursorOffset: state.cursorOffset,
+      selectionStart: savedSelection.start,
+      selectionEnd: savedSelection.end,
+      filterOptions: filterOptions(),
+      pronunciations: readPronunciationsFromForm(),
+    },
+    currentDocument: {
+      text: editorText(),
+      runs: readEditorRuns(),
+      pageBreaks: readEditorPageBreaks(),
+    },
+  };
+}
+
+function persistSessionState() {
+  if (state.restoringSession || !window.pywebview?.api) return Promise.resolve();
+  const snapshot = sessionSnapshot();
+  const operation = sessionPersistChain.then(() =>
+    window.pywebview.api.persist_session_state(snapshot),
+  );
+  sessionPersistChain = operation.catch((error) => {
+    notify(error.message || String(error), true);
+  });
+  return sessionPersistChain;
+}
+
+function scheduleSessionPersist() {
+  if (state.restoringSession) return;
+  clearTimeout(sessionPersistTimer);
+  sessionPersistTimer = setTimeout(() => {
+    persistSessionState();
+  }, 350);
+}
+
+function restoreSessionState(saved) {
+  if (!saved) return;
+  state.restoringSession = true;
+  try {
+    const ui = saved.ui || {};
+    state.preferredVoice = ui.voice || "";
+    $("#rate-slider").value = String(ui.rate ?? 1);
+    $("#pitch-slider").value = String(ui.pitch ?? 1);
+    $("#rate-value").textContent = `${Number($("#rate-slider").value).toFixed(1)}×`;
+    $("#pitch-value").textContent = `${Number($("#pitch-slider").value).toFixed(1)}×`;
+    const filters = ui.filterOptions || {};
+    $("#header-height").value = String(filters.headerHeight ?? 0);
+    $("#footer-height").value = String(filters.footerHeight ?? 0);
+    $("#style-mode").value = filters.styleMode === "include" ? "include" : "exclude";
+    state.selectedStyles = new Set(
+      Array.isArray(filters.selectedStyles) ? filters.selectedStyles : [],
+    );
+    if (Array.isArray(ui.pronunciations)) {
+      state.pronunciations = ui.pronunciations;
+      renderPronunciations();
+    }
+
+    if (saved.document) {
+      state.documentLoaded = true;
+      state.styles = saved.styles || [];
+      state.undo = [];
+      state.redo = [];
+      state.sectionUndo.clear();
+      state.sectionRedo.clear();
+      state.editedSections.clear();
+      renderStyles();
+      showSection(saved.document);
+      $("#file-name").textContent = saved.name || "Untitled document";
+      $("#file-icon").textContent = "PDF";
+      $("#file-icon").classList.remove("text-file");
+    } else {
+      const plain = saved.plainDocument || {};
+      state.documentLoaded = false;
+      state.sectionIndex = 0;
+      state.sectionCount = 0;
+      state.totalPages = 0;
+      state.styles = [];
+      state.selectedStyles.clear();
+      renderStyles();
+      renderStyledText(plain.text || "", plain.runs || [], plain.pageBreaks || [], 0);
+      state.lastValue = editorSnapshot();
+      state.hasEdits = false;
+      updateSectionControls();
+      updateWordCount();
+      updateFontStatus();
+      $("#file-name").textContent = saved.name || "Untitled document";
+      $("#file-icon").textContent = "TXT";
+      $("#file-icon").classList.add("text-file");
+    }
+    applyTheme(ui.theme || document.documentElement.dataset.theme || "dark");
+    const mode = ["editor", "split", "filters"].includes(ui.workspaceMode)
+      ? ui.workspaceMode
+      : "editor";
+    setWorkspaceMode(mode);
+    if (Number.isInteger(ui.cursorOffset)) state.cursorOffset = ui.cursorOffset;
+    if (["editor", "split"].includes(mode)) {
+      const selectionStart = Number.isInteger(ui.selectionStart) ? ui.selectionStart : state.cursorOffset;
+      const selectionEnd = Number.isInteger(ui.selectionEnd) ? ui.selectionEnd : selectionStart;
+      setSelection(selectionStart, selectionEnd);
+      state.cursorOffset = selectionStart;
+    }
+    if (ui.activePage === "pronunciation") navigate("pronunciation");
+    if (saved.document && Number.isInteger(Number(ui.previewPageNumber))) {
+      loadPreviewPage(Number(ui.previewPageNumber));
+    }
+  } finally {
+    state.restoringSession = false;
+  }
+}
+
+async function saveFilterProfile() {
+  try {
+    const result = await window.pywebview.api.save_filter_profile(filterOptions());
+    if (!result.cancelled) notify(`Filters saved to ${result.path}`);
+  } catch (error) {
+    notify(error.message || String(error), true);
+  }
+}
+
+async function loadFilterProfile() {
+  try {
+    const result = await window.pywebview.api.load_filter_profile();
+    if (result.cancelled) return;
+    $("#header-height").value = String(result.headerHeight);
+    $("#footer-height").value = String(result.footerHeight);
+    $("#style-mode").value = result.styleMode;
+    state.selectedStyles = new Set(result.selectedStyles);
+    renderStyles();
+    renderTrimPreview();
+    scheduleSessionPersist();
+    notify("Filter settings loaded. Apply filters to update the text.");
+  } catch (error) {
+    notify(error.message || String(error), true);
+  }
+}
+
 async function openPdf() {
   try {
     const result = await window.pywebview.api.open_pdf();
@@ -627,6 +791,7 @@ async function openPdf() {
     renderStyles();
     notify(`Loaded ${result.name}`);
     navigate("editor");
+    scheduleSessionPersist();
   } catch (error) {
     notify(error.message || String(error), true);
   }
@@ -652,6 +817,7 @@ async function applyFilters(quickStyleIds = null) {
     state.hasEdits = false;
     showSection(result);
     updateFontStatus(quickStyleIds);
+    scheduleSessionPersist();
     notify("PDF filters applied.");
     return true;
   } catch (error) {
@@ -871,12 +1037,91 @@ async function exportAudio() {
   }
 }
 
+function clearReadingCaret() {
+  $("#reading-caret").classList.add("hidden");
+  state.readingMap = null;
+  state.readingCaretSection = null;
+  state.readingSectionSwitching = false;
+}
+
+function utf16OffsetFromCodePoints(text, codePointOffset) {
+  return Array.from(text).slice(0, Math.max(0, codePointOffset)).join("").length;
+}
+
+function updateReadingCaret(offset) {
+  const marker = $("#reading-caret");
+  const map = state.readingMap;
+  if (!map || !Number.isFinite(offset)) return;
+  const ratio = map.narrationLength
+    ? Math.max(0, Math.min(1, offset / map.narrationLength))
+    : 1;
+  const sourceOffset = Math.round(ratio * map.sourceLength);
+  let sectionIndex = state.sectionIndex;
+  let localCodePointOffset = map.plainStartOffset + sourceOffset;
+  if (map.sectionOffsets.length) {
+    let location = map.sectionOffsets.find(
+      (entry) => sourceOffset >= entry.start && sourceOffset <= entry.end,
+    );
+    if (!location) {
+      location = map.sectionOffsets.find((entry) => entry.start > sourceOffset)
+        || map.sectionOffsets.at(-1);
+    }
+    if (!location) return;
+    sectionIndex = location.sectionIndex;
+    localCodePointOffset = location.localStart
+      + Math.max(0, Math.min(location.end - location.start, sourceOffset - location.start));
+  }
+  if (sectionIndex !== state.sectionIndex) {
+    if (!state.readingSectionSwitching) {
+      state.readingSectionSwitching = true;
+      const requestId = state.previewRequestId;
+      syncCurrentSection()
+        .then(() => window.pywebview.api.get_section(sectionIndex))
+        .then((result) => {
+          if (requestId === state.previewRequestId && state.readingMap) {
+            showSection(result);
+            scheduleSessionPersist();
+          }
+        })
+        .catch((error) => notify(error.message || String(error), true))
+        .finally(() => {
+          state.readingSectionSwitching = false;
+        });
+    }
+    return;
+  }
+  const sectionText = editorText();
+  const localOffset = map.sectionOffsets.length
+    ? utf16OffsetFromCodePoints(sectionText, localCodePointOffset)
+    : map.plainStartOffset + utf16OffsetFromCodePoints(map.sourceText, sourceOffset);
+  const point = pointAtOffset(Math.min(sectionText.length, localOffset));
+  const range = document.createRange();
+  range.setStart(point.node, point.offset);
+  range.collapse(true);
+  let rect = range.getBoundingClientRect();
+  const editorRect = editor.getBoundingClientRect();
+  if (rect.top < editorRect.top) {
+    editor.scrollTop -= editorRect.top - rect.top;
+  } else if (rect.bottom > editorRect.bottom) {
+    editor.scrollTop += rect.bottom - editorRect.bottom;
+  }
+  rect = range.getBoundingClientRect();
+  const cardRect = $(".editor-card").getBoundingClientRect();
+  if (!rect || (!rect.height && !rect.width)) return;
+  marker.style.left = `${rect.left - cardRect.left}px`;
+  marker.style.top = `${rect.top - cardRect.top}px`;
+  marker.style.height = `${Math.max(14, rect.height)}px`;
+  marker.classList.remove("hidden");
+  state.readingCaretSection = sectionIndex;
+}
+
 async function togglePreview() {
   if (state.previewPreparing) {
     const requestId = ++state.previewRequestId;
     state.previewPreparing = false;
     state.previewPlaying = false;
     state.previewPaused = false;
+    clearReadingCaret();
     updatePreviewButton();
     try {
       await window.pywebview.api.stop_preview();
@@ -907,6 +1152,7 @@ async function togglePreview() {
     return;
   }
   const requestId = ++state.previewRequestId;
+  clearReadingCaret();
   state.previewPreparing = true;
   updatePreviewButton();
   const selection = window.getSelection();
@@ -921,18 +1167,28 @@ async function togglePreview() {
     await syncCurrentSection();
     if (requestId !== state.previewRequestId) return;
     let text;
+    let sectionOffsets = [];
     if (state.totalPages) {
       const codePointOffset = Array.from(editorText().slice(0, readingOffset)).length;
-      text = (await window.pywebview.api.get_document_text_from_section(
+      const documentText = await window.pywebview.api.get_document_text_from_section(
         state.sectionIndex,
         codePointOffset,
-      )).text;
+      );
+      text = documentText.text;
+      sectionOffsets = documentText.sectionOffsets || [];
     } else {
       text = editorText().slice(readingOffset);
     }
     if (requestId !== state.previewRequestId) return;
     if (!text.trim()) return notify("There is no text after the cursor to read.", true);
     const settings = narrationSettings(text);
+    state.readingMap = {
+      sourceText: text,
+      sourceLength: Array.from(text).length,
+      narrationLength: Array.from(settings.text).length,
+      sectionOffsets,
+      plainStartOffset: readingOffset,
+    };
     const result = await window.pywebview.api.preview_audio(settings.text, settings.voice, settings.rate, settings.pitch);
     if (requestId !== state.previewRequestId) return;
     if (!result.started) throw new Error("IVONA preview could not be started.");
@@ -943,10 +1199,12 @@ async function togglePreview() {
     updatePreviewButton();
     notify("Preparing IVONA audio.");
   } catch (error) {
+    clearReadingCaret();
     if (requestId === state.previewRequestId) notify(error.message || String(error), true);
   } finally {
     if (requestId === state.previewRequestId && !previewRequested) {
       state.previewPreparing = false;
+      clearReadingCaret();
       updatePreviewButton();
     }
   }
@@ -957,6 +1215,7 @@ async function stopPreview() {
   state.previewPreparing = false;
   state.previewPlaying = false;
   state.previewPaused = false;
+  clearReadingCaret();
   updatePreviewButton();
   try {
     await window.pywebview.api.stop_preview();
@@ -992,7 +1251,9 @@ function renderVoiceOptions(result) {
     option.dataset.note = voice.note || "";
     select.append(option);
   }
-  if (result.defaultVoice) select.value = result.defaultVoice;
+  if (state.preferredVoice && [...select.options].some((option) => option.value === state.preferredVoice && !option.disabled)) {
+    select.value = state.preferredVoice;
+  } else if (result.defaultVoice) select.value = result.defaultVoice;
   select.disabled = !(result.voices || []).some((voice) => voice.available);
   updateVoiceNote();
 }
@@ -1160,11 +1421,20 @@ function moveCursors(key) {
   updateCursorStatus();
 }
 
-document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.page)));
+document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => {
+  navigate(button.dataset.page);
+  scheduleSessionPersist();
+}));
 document.querySelectorAll("[data-workspace-mode]").forEach((button) => {
-  button.addEventListener("click", () => setWorkspaceMode(button.dataset.workspaceMode));
+  button.addEventListener("click", () => {
+    setWorkspaceMode(button.dataset.workspaceMode);
+    scheduleSessionPersist();
+  });
 });
-document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.back)));
+document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => {
+  navigate(button.dataset.back);
+  scheduleSessionPersist();
+}));
 $("#open-pdf").addEventListener("click", openPdf);
 $("#filters-open-pdf").addEventListener("click", openPdf);
 $("#open-settings").addEventListener("click", openSettings);
@@ -1184,12 +1454,15 @@ $("#theme-select").addEventListener("change", async (event) => {
   applyTheme(selectedTheme);
   try {
     await window.pywebview.api.set_theme(selectedTheme);
+    scheduleSessionPersist();
   } catch (error) {
     applyTheme(previousTheme);
     notify(error.message || String(error), true);
   }
 });
 $("#apply-filters").addEventListener("click", applyFilters);
+$("#save-filter-profile").addEventListener("click", saveFilterProfile);
+$("#load-filter-profile").addEventListener("click", loadFilterProfile);
 $("#section-previous").addEventListener("click", () => loadSection(state.sectionIndex - 1));
 $("#section-next").addEventListener("click", () => loadSection(state.sectionIndex + 1));
 $("#filter-current-style").addEventListener("click", toggleCurrentStyleFilter);
@@ -1227,6 +1500,7 @@ $("#style-list").addEventListener("change", (event) => {
   if (checkbox.checked) state.selectedStyles.add(checkbox.value);
   else state.selectedStyles.delete(checkbox.value);
   updateFontStatus();
+  scheduleSessionPersist();
 });
 $("#export-text").addEventListener("click", () => saveText("filtered-text.txt", true));
 $("#export-audio").addEventListener("click", exportAudio);
@@ -1238,8 +1512,17 @@ $("#play-audio").addEventListener("mousedown", () => {
     ? selectionOffsets().start
     : null;
 });
-$("#header-height").addEventListener("input", renderTrimPreview);
-$("#footer-height").addEventListener("input", renderTrimPreview);
+$("#header-height").addEventListener("input", () => {
+  renderTrimPreview();
+  scheduleSessionPersist();
+});
+$("#footer-height").addEventListener("input", () => {
+  renderTrimPreview();
+  scheduleSessionPersist();
+});
+$("#header-height").addEventListener("change", scheduleSessionPersist);
+$("#footer-height").addEventListener("change", scheduleSessionPersist);
+$("#style-mode").addEventListener("change", scheduleSessionPersist);
 $("#preview-page-previous").addEventListener("click", () => {
   if (state.previewPage) loadPreviewPage(state.previewPage.pageNumber - 1);
 });
@@ -1254,7 +1537,26 @@ $("#preview-page-number").addEventListener("change", (event) => {
   }
   loadPreviewPage(pageNumber);
 });
+$("#rate-slider").addEventListener("input", scheduleSessionPersist);
+$("#pitch-slider").addEventListener("input", scheduleSessionPersist);
+$("#voice-select").addEventListener("change", scheduleSessionPersist);
+$("#continue-where-left-off").addEventListener("change", async (event) => {
+  const enabled = event.target.checked;
+  state.continueWhereLeftOff = enabled;
+  try {
+    await window.pywebview.api.set_continue_where_left_off(enabled);
+    if (enabled) scheduleSessionPersist();
+  } catch (error) {
+    event.target.checked = !enabled;
+    state.continueWhereLeftOff = !enabled;
+    notify(error.message || String(error), true);
+  }
+});
 window.addEventListener("resize", renderTrimPreview);
+window.addEventListener("pagehide", () => {
+  clearTimeout(sessionPersistTimer);
+  persistSessionState();
+});
 document.addEventListener("selectionchange", updateReadingCursor);
 editor.addEventListener("click", updateReadingCursor);
 editor.addEventListener("keyup", updateReadingCursor);
@@ -1280,6 +1582,7 @@ $("#add-pronunciation").addEventListener("click", () => {
   state.pronunciations.push({ keyword: "", pronounce: "", activated: true });
   renderPronunciations();
   $(".pron-keyword", $("#pronunciation-list").lastElementChild).focus();
+  scheduleSessionPersist();
 });
 $("#pronunciation-list").addEventListener("click", (event) => {
   const button = event.target.closest(".delete-row");
@@ -1287,24 +1590,47 @@ $("#pronunciation-list").addEventListener("click", (event) => {
   state.pronunciations = readPronunciationsFromForm();
   state.pronunciations.splice(Number(button.closest(".pron-row").dataset.index), 1);
   renderPronunciations();
+  scheduleSessionPersist();
 });
 $("#toggle-all").addEventListener("click", () => {
   state.pronunciations = readPronunciationsFromForm();
   const turnOn = state.pronunciations.some((item) => !item.activated);
   state.pronunciations = state.pronunciations.map((item) => ({ keyword: item.keyword, pronounce: item.pronounce, activated: turnOn }));
   renderPronunciations();
+  scheduleSessionPersist();
 });
 $("#save-pronunciations").addEventListener("click", async () => {
   try {
     state.pronunciations = readPronunciationsFromForm();
-    await window.pywebview.api.save_pronunciations(state.pronunciations);
+    const result = await window.pywebview.api.save_pronunciations(state.pronunciations);
+    if (result.cancelled) return;
     renderPronunciations();
-    notify("Pronunciation dictionary saved.");
+    scheduleSessionPersist();
+    notify(`Pronunciation dictionary saved to ${result.path}`);
   } catch (error) {
     notify(error.message || String(error), true);
   }
 });
-$("#pronunciation-list").addEventListener("input", () => { state.pronunciations = readPronunciationsFromForm(); });
+$("#load-pronunciations").addEventListener("click", async () => {
+  try {
+    const result = await window.pywebview.api.load_pronunciations();
+    if (result.cancelled) return;
+    state.pronunciations = result.pronunciations;
+    renderPronunciations();
+    scheduleSessionPersist();
+    notify("Pronunciation dictionary loaded.");
+  } catch (error) {
+    notify(error.message || String(error), true);
+  }
+});
+$("#pronunciation-list").addEventListener("input", () => {
+  state.pronunciations = readPronunciationsFromForm();
+  scheduleSessionPersist();
+});
+$("#pronunciation-list").addEventListener("change", () => {
+  state.pronunciations = readPronunciationsFromForm();
+  scheduleSessionPersist();
+});
 editor.addEventListener("input", () => {
   const previousContent = document.createElement("template");
   previousContent.innerHTML = state.lastValue;
@@ -1316,6 +1642,7 @@ editor.addEventListener("input", () => {
   updateCursorStatus();
   updateWordCount();
   updateFontStatus();
+  scheduleSessionPersist();
   if (becameEmpty && !state.discardingSection) {
     void discardEmptySection();
   }
@@ -1445,17 +1772,20 @@ window.addEventListener("pywebviewready", async () => {
   try {
     const result = await window.pywebview.api.initialize();
     applyTheme(result.theme);
+    state.continueWhereLeftOff = result.continueWhereLeftOff !== false;
+    $("#continue-where-left-off").checked = state.continueWhereLeftOff;
     if (result.isLinux || /linux/i.test(navigator.userAgent)) {
       $("#wine-settings-card").classList.remove("hidden");
-      $("#open-settings").classList.remove("hidden");
       $("#wine-prefix-input").value = result.winePrefix || "";
     } else {
       $("#wine-settings-card").classList.add("hidden");
-      $("#open-settings").classList.add("hidden");
     }
+    $("#open-settings").classList.remove("hidden");
     state.pronunciations = result.pronunciations || [];
     renderPronunciations();
     if (result.pronunciationError) notify(`Could not read pronunciation dictionary: ${result.pronunciationError}`, true);
+    if (result.resumeState) restoreSessionState(result.resumeState);
+    if (result.resumeError) notify(`Could not restore the previous session: ${result.resumeError}`, true);
     voiceSelect.addEventListener("change", updateVoiceNote);
     checkConfiguredVoice();
     setInterval(async () => {
@@ -1467,11 +1797,13 @@ window.addEventListener("pywebviewready", async () => {
         state.previewPreparing = playback.preparing;
         if (playback.error) notify(`IVONA preview failed: ${playback.error}`, true);
         else if (wasPreparing && playback.playing) notify("IVONA Ricardo is reading from the cursor. Click Pause to pause or Resume to continue.");
+        if (playback.playing || playback.paused) updateReadingCaret(playback.readingOffset);
+        else if (!playback.preparing) clearReadingCaret();
         updatePreviewButton();
       } catch (error) {
         notify(error.message || String(error), true);
       }
-    }, 1000);
+    }, 150);
   } catch (error) {
     showVoiceError(error.message || String(error));
     notify(error.message || String(error), true);

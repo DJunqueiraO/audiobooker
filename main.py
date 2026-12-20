@@ -39,6 +39,7 @@ BALABOLKA_WINE_PREFIX = Path.home() / "wine-balabolka"
 WINE_SETTINGS_PATH = Path(
     os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")
 ) / "text-reader" / "settings.json"
+_APP_SETTINGS_LOCK = threading.RLock()
 
 
 def _read_pronunciations() -> list[dict[str, Any]]:
@@ -71,30 +72,79 @@ def _expand_replacement(replacement: str, match: re.Match[str]) -> str:
 
 
 def _read_app_settings() -> dict[str, Any]:
-    if not WINE_SETTINGS_PATH.is_file():
-        return {}
-    settings = json.loads(WINE_SETTINGS_PATH.read_text(encoding="utf-8"))
-    if not isinstance(settings, dict):
-        raise ValueError("Application settings must be a JSON object.")
-    return settings
+    with _APP_SETTINGS_LOCK:
+        if not WINE_SETTINGS_PATH.is_file():
+            return {}
+        settings = json.loads(WINE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ValueError("Application settings must be a JSON object.")
+        return settings
 
 
 def _write_app_settings(**updates: Any) -> None:
-    settings = _read_app_settings()
-    settings.update(updates)
-    WINE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with _APP_SETTINGS_LOCK:
+        settings = _read_app_settings()
+        settings.update(updates)
+        _replace_app_settings(settings)
+
+
+def _replace_app_settings(settings: dict[str, Any]) -> None:
+    with _APP_SETTINGS_LOCK:
+        _write_json_file(WINE_SETTINGS_PATH, settings)
+
+
+def _write_json_file(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
-        dir=WINE_SETTINGS_PATH.parent,
-        prefix=f".{WINE_SETTINGS_PATH.name}.",
+        dir=path.parent,
+        prefix=f".{path.name}.",
         suffix=".tmp",
         delete=False,
     ) as temporary:
         temporary_path = Path(temporary.name)
-        json.dump(settings, temporary, indent=2)
+        json.dump(data, temporary, indent=2, ensure_ascii=False)
         temporary.write("\n")
-    os.replace(temporary_path, WINE_SETTINGS_PATH)
+    os.replace(temporary_path, path)
+
+
+def _normalize_filter_options(options: dict[str, Any]) -> dict[str, Any]:
+    try:
+        header_height = max(0.0, float(options.get("headerHeight", 0) or 0))
+        footer_height = max(0.0, float(options.get("footerHeight", 0) or 0))
+    except (TypeError, ValueError) as error:
+        raise ValueError("Header and footer trim values must be numbers.") from error
+    style_mode = options.get("styleMode", "exclude")
+    if style_mode not in {"exclude", "include"}:
+        raise ValueError("Style mode must be 'exclude' or 'include'.")
+    selected_styles = options.get("selectedStyles", [])
+    if not isinstance(selected_styles, list) or not all(
+        isinstance(style_id, str) for style_id in selected_styles
+    ):
+        raise ValueError("Selected font styles must be a list of IDs.")
+    return {
+        "headerHeight": header_height,
+        "footerHeight": footer_height,
+        "styleMode": style_mode,
+        "selectedStyles": list(dict.fromkeys(selected_styles)),
+    }
+
+
+def _dialog_path(result: Any) -> Path | None:
+    if result is None:
+        return None
+    if isinstance(result, (str, os.PathLike)):
+        return Path(result) if str(result) else None
+    if isinstance(result, (tuple, list)):
+        if not result:
+            return None
+        first = result[0]
+        if isinstance(first, (tuple, list)):
+            return _dialog_path(first)
+        if isinstance(first, (str, os.PathLike)) and str(first):
+            return Path(first)
+    raise TypeError("The file dialog returned an unsupported path value.")
 
 
 def _registered_voices() -> list[dict[str, Any]]:
@@ -572,35 +622,59 @@ def _synthesize_wav(text: str, output_path: Path, voice_id: str, rate: int) -> N
 
 
 def _speech_chunks(text: str, limit: int = 420) -> list[str]:
-    chunks: list[str] = []
-    remaining = text
-    while len(remaining) > limit:
-        prefix = remaining[: limit + 1]
+    return [chunk for chunk, _start, _end in _speech_chunks_with_offsets(text, limit)]
+
+
+def _narration_stream_items(text: str) -> list[tuple[str, str | float]]:
+    return [
+        (kind, value)
+        for kind, value, _start, _end in _narration_stream_items_with_offsets(text)
+    ]
+
+
+def _narration_stream_items_with_offsets(
+    text: str,
+) -> list[tuple[str, str | float, int, int]]:
+    items: list[tuple[str, str | float, int, int]] = []
+    cursor = 0
+    for marker in PAUSE_PATTERN.finditer(text):
+        segment = text[cursor : marker.start()]
+        segment_offset = cursor
+        items.extend(
+            ("speech", chunk, start + segment_offset, end + segment_offset)
+            for chunk, start, end in _speech_chunks_with_offsets(segment)
+        )
+        duration = float(marker.group(1))
+        if duration:
+            items.append(("pause", duration, marker.start(), marker.start()))
+        cursor = marker.end()
+    items.extend(
+        ("speech", chunk, start + cursor, end + cursor)
+        for chunk, start, end in _speech_chunks_with_offsets(text[cursor:])
+    )
+    if not any(kind == "speech" for kind, _value, _start, _end in items):
+        raise ValueError("There is no text to convert to speech.")
+    return items
+
+
+def _speech_chunks_with_offsets(text: str, limit: int = 420) -> list[tuple[str, int, int]]:
+    chunks: list[tuple[str, int, int]] = []
+    cursor = 0
+    while len(text) - cursor > limit:
+        prefix = text[cursor : cursor + limit + 1]
         sentence_ends = list(re.finditer(r"[.!?;:][\"')\]]*\s+", prefix))
         split_at = sentence_ends[-1].end() if sentence_ends else prefix.rfind(" ")
         if split_at <= 0:
             split_at = limit
-        chunk, remaining = remaining[:split_at], remaining[split_at:]
+        end = cursor + split_at
+        chunk = text[cursor:end]
         if chunk.strip():
-            chunks.append(chunk)
+            chunks.append((chunk, cursor, end))
+        cursor = end
+    remaining = text[cursor:]
     if remaining.strip():
-        chunks.append(remaining)
+        chunks.append((remaining, cursor, len(text)))
     return chunks
-
-
-def _narration_stream_items(text: str) -> list[tuple[str, str | float]]:
-    items: list[tuple[str, str | float]] = []
-    cursor = 0
-    for marker in PAUSE_PATTERN.finditer(text):
-        items.extend(("speech", chunk) for chunk in _speech_chunks(text[cursor : marker.start()]))
-        duration = float(marker.group(1))
-        if duration:
-            items.append(("pause", duration))
-        cursor = marker.end()
-    items.extend(("speech", chunk) for chunk in _speech_chunks(text[cursor:]))
-    if not any(kind == "speech" for kind, _ in items):
-        raise ValueError("There is no text to convert to speech.")
-    return items
 
 
 def _build_wav(
@@ -719,17 +793,24 @@ class DesktopApi:
         self.preview_preparing = False
         self.preview_error: str | None = None
         self.preview_request_id = 0
+        self.preview_reading_start = 0
+        self.preview_reading_end = 0
+        self.preview_reading_started_at = 0.0
+        self.preview_reading_duration = 0.0
+        self.preview_reading_paused_offset = 0
         self.wine_voice_bridge: subprocess.Popen[str] | None = None
         self.wine_voice_root: Path | None = None
         self.wine_voice_lock = threading.Lock()
         self.wine_voice_start_lock = threading.Lock()
         self.wine_voice_request_id = 0
         self.filter_options: dict[str, Any] = {}
+        self.pdf_path: Path | None = None
         self.section_edits: dict[int, dict[str, Any]] = {}
         self.document_undo: list[dict[int, dict[str, Any]]] = []
         self.document_redo: list[dict[int, dict[str, Any]]] = []
 
     def initialize(self) -> dict[str, Any]:
+        settings = _read_app_settings()
         try:
             pronunciations = _read_pronunciations()
         except (OSError, json.JSONDecodeError, ValueError) as error:
@@ -737,12 +818,23 @@ class DesktopApi:
             pronunciation_error = str(error)
         else:
             pronunciation_error = None
+        continue_where_left_off = settings.get("continueWhereLeftOff", True) is not False
+        resume_state = None
+        resume_error = None
+        if continue_where_left_off and isinstance(settings.get("sessionState"), dict):
+            try:
+                resume_state = self._restore_session_state(settings["sessionState"])
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                resume_error = str(error)
         return {
             "pronunciations": pronunciations,
             "pronunciationError": pronunciation_error,
             "isLinux": sys.platform.startswith("linux"),
-            "theme": _read_app_settings().get("theme", "dark"),
+            "theme": settings.get("theme", "dark"),
             "winePrefix": str(_ivona_wine_prefix()) if sys.platform.startswith("linux") else "",
+            "continueWhereLeftOff": continue_where_left_off,
+            "resumeState": resume_state,
+            "resumeError": resume_error,
         }
 
     def set_theme(self, theme: str) -> dict[str, str]:
@@ -750,6 +842,17 @@ class DesktopApi:
             raise ValueError("Theme must be either 'dark' or 'light'.")
         _write_app_settings(theme=theme)
         return {"theme": theme}
+
+    def set_continue_where_left_off(self, enabled: bool) -> dict[str, bool]:
+        if not isinstance(enabled, bool):
+            raise ValueError("Continue where I left off must be enabled or disabled.")
+        _write_app_settings(continueWhereLeftOff=enabled)
+        if not enabled:
+            with _APP_SETTINGS_LOCK:
+                settings = _read_app_settings()
+                settings.pop("sessionState", None)
+                _replace_app_settings(settings)
+        return {"enabled": enabled}
 
     def check_voice(self) -> dict[str, Any]:
         if sys.platform.startswith("linux"):
@@ -969,14 +1072,18 @@ class DesktopApi:
     def open_pdf(self) -> dict[str, Any]:
         if not self.window:
             raise RuntimeError("The application window is not ready.")
-        files = self.window.create_file_dialog(
-            webview.OPEN_DIALOG,
+        path = _dialog_path(self.window.create_file_dialog(
+            webview.FileDialog.OPEN,
             allow_multiple=False,
             file_types=("PDF files (*.pdf)",),
-        )
-        if not files:
+        ))
+        if not path:
             return {"cancelled": True}
-        self.pages, self.styles = extract_pdf(str(files[0]))
+        return self._load_pdf(path)
+
+    def _load_pdf(self, path: Path) -> dict[str, Any]:
+        self.pages, self.styles = extract_pdf(str(path))
+        self.pdf_path = path.resolve()
         self.saved_text_path = None
         self.filter_options = {}
         self.section_edits.clear()
@@ -985,10 +1092,128 @@ class DesktopApi:
         document = self.get_section(0)
         return {
             "cancelled": False,
-            "name": Path(files[0]).name,
+            "name": path.name,
             **document,
             "styles": self.styles,
         }
+
+    def _restore_session_state(self, saved: dict[str, Any]) -> dict[str, Any]:
+        ui_state = saved.get("ui", {})
+        if not isinstance(ui_state, dict):
+            raise ValueError("Saved application state is invalid.")
+        filter_options = saved.get("filterOptions", {})
+        if not isinstance(filter_options, dict):
+            raise ValueError("Saved PDF filters are invalid.")
+        self.filter_options = _normalize_filter_options(filter_options)
+        path_value = saved.get("pdfPath")
+        document = None
+        name = "Untitled document"
+        if path_value:
+            path = Path(str(path_value)).expanduser()
+            if not path.is_file():
+                raise ValueError(f'The last PDF could not be found: "{path}".')
+            self.pages, self.styles = extract_pdf(str(path))
+            self.pdf_path = path.resolve()
+            name = path.name
+            edits = saved.get("sectionEdits", {})
+            if not isinstance(edits, dict):
+                raise ValueError("Saved PDF edits are invalid.")
+            self.section_edits = {
+                int(index): value
+                for index, value in edits.items()
+                if str(index).isdigit()
+                and isinstance(value, dict)
+                and 0 <= int(index) * PAGES_PER_SECTION < len(self.pages)
+            }
+            section_count = (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION
+            section_index = min(max(int(saved.get("sectionIndex", 0)), 0), section_count - 1)
+            document = self.get_section(section_index)
+        else:
+            self.pages = []
+            self.styles = []
+            self.pdf_path = None
+            self.section_edits.clear()
+        plain_document = saved.get("plainDocument", {})
+        if not isinstance(plain_document, dict):
+            plain_document = {}
+        return {
+            "name": name,
+            "document": document,
+            "styles": self.styles,
+            "ui": ui_state,
+            "plainDocument": plain_document,
+        }
+
+    def persist_session_state(self, snapshot: dict[str, Any]) -> dict[str, bool]:
+        if not isinstance(snapshot, dict):
+            raise ValueError("Application state must be an object.")
+        settings = _read_app_settings()
+        if settings.get("continueWhereLeftOff", True) is False:
+            return {"saved": False}
+
+        ui_state = snapshot.get("ui", {})
+        current_document = snapshot.get("currentDocument", {})
+        if not isinstance(ui_state, dict) or not isinstance(current_document, dict):
+            raise ValueError("Application state snapshot is invalid.")
+        filter_options = _normalize_filter_options(
+            ui_state.get("filterOptions", self.filter_options)
+        )
+        self.filter_options = filter_options
+        section_index = max(0, int(ui_state.get("sectionIndex", 0)))
+        if self.pages:
+            self.update_section(
+                section_index,
+                str(current_document.get("text", "")),
+                current_document.get("runs", []),
+                current_document.get("pageBreaks", []),
+            )
+        session_state = {
+            "pdfPath": str(self.pdf_path) if self.pdf_path else None,
+            "filterOptions": filter_options,
+            "sectionIndex": section_index,
+            "sectionEdits": {str(index): value for index, value in self.section_edits.items()},
+            "ui": ui_state,
+            "plainDocument": {
+                "text": str(current_document.get("text", "")) if not self.pages else "",
+                "runs": current_document.get("runs", []) if not self.pages else [],
+                "pageBreaks": current_document.get("pageBreaks", []) if not self.pages else [],
+            },
+        }
+        _write_app_settings(sessionState=session_state)
+        return {"saved": True}
+
+    def save_filter_profile(self, options: dict[str, Any]) -> dict[str, Any]:
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        profile = _normalize_filter_options(options)
+        destination = _dialog_path(self.window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            save_filename="text-reader-filters.json",
+            file_types=("JSON files (*.json)",),
+        ))
+        if not destination:
+            return {"cancelled": True}
+        destination = destination.with_suffix(".json")
+        _write_json_file(destination, profile)
+        return {"cancelled": False, "path": str(destination)}
+
+    def load_filter_profile(self) -> dict[str, Any]:
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        path = _dialog_path(self.window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            allow_multiple=False,
+            file_types=("JSON files (*.json)",),
+        ))
+        if not path:
+            return {"cancelled": True}
+        try:
+            profile = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"Could not load filter settings: {error}") from error
+        if not isinstance(profile, dict):
+            raise ValueError("Filter settings JSON must contain an object.")
+        return {"cancelled": False, **_normalize_filter_options(profile)}
 
     def _section_bounds(self, section_index: int) -> tuple[int, int]:
         if not self.pages:
@@ -1123,7 +1348,7 @@ class DesktopApi:
         if not self.pages:
             raise ValueError("Open a PDF before applying filters.")
         self._section_bounds(section_index)
-        self.filter_options = options
+        self.filter_options = _normalize_filter_options(options)
         self.section_edits.clear()
         self.document_undo.clear()
         self.document_redo.clear()
@@ -1140,7 +1365,7 @@ class DesktopApi:
 
     def get_document_text_from_section(
         self, section_index: int, character_offset: int
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         if not self.pages:
             raise ValueError("Open a PDF before narrating a document.")
         self._section_bounds(section_index)
@@ -1149,6 +1374,7 @@ class DesktopApi:
             for index in range((len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION)
         ]
         document_parts: list[str] = []
+        section_offsets: list[dict[str, int]] = []
         current_offset = 0
         start_offset: int | None = None
         for index, section_text in enumerate(sections):
@@ -1161,11 +1387,34 @@ class DesktopApi:
             if index == section_index:
                 start_offset = current_offset + min(max(0, character_offset), len(section_text))
             document_parts.append(section_text)
+            section_offsets.append(
+                {
+                    "sectionIndex": index,
+                    "start": current_offset,
+                    "end": current_offset + len(section_text),
+                    "localStart": (
+                        min(max(0, character_offset), len(section_text))
+                        if index == section_index
+                        else 0
+                    ),
+                }
+            )
             current_offset += len(section_text)
         document_text = "\n\n".join(document_parts)
         if start_offset is None:
             start_offset = len(document_text)
-        return {"text": document_text[start_offset:]}
+        return {
+            "text": document_text[start_offset:],
+            "sectionOffsets": [
+                {
+                    **entry,
+                    "start": max(0, entry["start"] - start_offset),
+                    "end": max(0, entry["end"] - start_offset),
+                }
+                for entry in section_offsets
+                if entry["end"] >= start_offset
+            ],
+        }
 
     def find_document(self, query: str, regex: bool = False) -> dict[str, Any]:
         if not query:
@@ -1316,11 +1565,11 @@ class DesktopApi:
             text = self.get_document_text()["text"]
         path = None if save_as else self.saved_text_path
         if path is None:
-            path = self.window.create_file_dialog(
-                webview.SAVE_DIALOG,
+            path = _dialog_path(self.window.create_file_dialog(
+                webview.FileDialog.SAVE,
                 save_filename=Path(suggested_name).name,
                 file_types=("Text files (*.txt)",),
-            )
+            ))
             if not path:
                 return {"cancelled": True}
             path = Path(path).with_suffix(".txt")
@@ -1335,11 +1584,11 @@ class DesktopApi:
             raise ValueError("This application is configured to use IVONA Ricardo only.")
         if not self.window:
             raise RuntimeError("The application window is not ready.")
-        path = self.window.create_file_dialog(
-            webview.SAVE_DIALOG,
+        path = _dialog_path(self.window.create_file_dialog(
+            webview.FileDialog.SAVE,
             save_filename=Path(suggested_name).with_suffix(".mp3").name,
             file_types=("MP3 files (*.mp3)",),
-        )
+        ))
         if not path:
             return {"cancelled": True}
         destination = Path(path).with_suffix(".mp3")
@@ -1360,6 +1609,11 @@ class DesktopApi:
         self.preview_preparing = True
         self.preview_error = None
         self.preview_paused = False
+        self.preview_reading_start = 0
+        self.preview_reading_end = 0
+        self.preview_reading_started_at = 0.0
+        self.preview_reading_duration = 0.0
+        self.preview_reading_paused_offset = 0
         worker = threading.Thread(
             target=self._prepare_preview_audio,
             args=(request_id, text, voice_id, int(rate), float(pitch), audio_path),
@@ -1432,6 +1686,11 @@ class DesktopApi:
                     self.preview_audio_path = audio_path
                     self.preview_paused = False
                     self.preview_preparing = False
+                    self.preview_reading_start = 0
+                    self.preview_reading_end = len(text)
+                    self.preview_reading_duration = duration
+                    self.preview_reading_started_at = time.monotonic()
+                    self.preview_reading_paused_offset = 0
                     threading.Thread(target=self._cleanup_preview_process, args=(process, audio_path), daemon=True).start()
                     return
                 _, error = process.communicate()
@@ -1457,6 +1716,11 @@ class DesktopApi:
                     self.preview_native = True
                     self.preview_preparing = False
                     self.preview_deadline = time.monotonic() + duration
+                    self.preview_reading_start = 0
+                    self.preview_reading_end = len(text)
+                    self.preview_reading_duration = duration
+                    self.preview_reading_started_at = time.monotonic()
+                    self.preview_reading_paused_offset = 0
                     cleanup = threading.Timer(
                         duration + 1, self._cleanup_native_preview, args=(audio_path,)
                     )
@@ -1493,12 +1757,12 @@ class DesktopApi:
         if voice_id != IVONA_VOICE_ID:
             raise ValueError("This application is configured to use IVONA Ricardo only.")
 
-        items = _narration_stream_items(text)
+        items = _narration_stream_items_with_offsets(text)
         player: subprocess.Popen[bytes] | None = None
         playback_complete = False
         stream_channels: int | None = None
         stream_sample_rate: int | None = None
-        audio_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=2)
+        audio_queue: queue.Queue[tuple[str, Any, int, int]] = queue.Queue(maxsize=2)
         producer_cancelled = threading.Event()
 
         def verify_active() -> None:
@@ -1526,13 +1790,15 @@ class DesktopApi:
                 write_audio(silence[: frames * bytes_per_frame])
                 remaining_frames -= frames
 
-        def publish(kind: str, value: Any) -> bool:
+        def publish(
+            kind: str, value: Any, start_offset: int = 0, end_offset: int = 0
+        ) -> bool:
             while (
                 request_id == self.preview_request_id
                 and not producer_cancelled.is_set()
             ):
                 try:
-                    audio_queue.put((kind, value), timeout=0.1)
+                    audio_queue.put((kind, value, start_offset, end_offset), timeout=0.1)
                     return True
                 except queue.Full:
                     continue
@@ -1540,17 +1806,17 @@ class DesktopApi:
 
         def produce_audio() -> None:
             try:
-                for kind, value in items:
+                for kind, value, start_offset, end_offset in items:
                     if request_id != self.preview_request_id or producer_cancelled.is_set():
                         return
                     if kind == "pause":
-                        if not publish(kind, value):
+                        if not publish(kind, value, start_offset, end_offset):
                             return
                         continue
                     output_path = self._synthesize_warm_voice_chunk(
                         str(value), rate, request_id, producer_cancelled
                     )
-                    if not publish(kind, output_path):
+                    if not publish(kind, output_path, start_offset, end_offset):
                         output_path.unlink(missing_ok=True)
                         return
                 publish("done", None)
@@ -1566,7 +1832,7 @@ class DesktopApi:
             while True:
                 verify_active()
                 try:
-                    kind, value = audio_queue.get(timeout=0.1)
+                    kind, value, start_offset, end_offset = audio_queue.get(timeout=0.1)
                 except queue.Empty:
                     continue
                 if kind == "done":
@@ -1580,6 +1846,11 @@ class DesktopApi:
                             raise RuntimeError("The audio stream format is unavailable.")
                         write_silence(float(value), stream_channels, stream_sample_rate)
                         pending_pause = 0.0
+                    self.preview_reading_start = start_offset
+                    self.preview_reading_end = start_offset
+                    self.preview_reading_started_at = 0.0
+                    self.preview_reading_duration = 0.0
+                    self.preview_reading_paused_offset = start_offset
                     continue
 
                 output_path = Path(value)
@@ -1681,6 +1952,12 @@ class DesktopApi:
                             raise RuntimeError(
                                 "IVONA produced incompatible audio formats between speech chunks."
                             )
+                        chunk_duration = source.getnframes() / source.getframerate()
+                        self.preview_reading_start = start_offset
+                        self.preview_reading_end = end_offset
+                        self.preview_reading_duration = chunk_duration
+                        self.preview_reading_started_at = time.monotonic()
+                        self.preview_reading_paused_offset = start_offset
                         write_audio(source.readframes(source.getnframes()))
                 finally:
                     output_path.unlink(missing_ok=True)
@@ -1722,6 +1999,7 @@ class DesktopApi:
                 self.preview_preparing = False
                 if playback_complete:
                     self.preview_error = None
+                    self.preview_reading_started_at = 0.0
 
     def _cleanup_preview_process(self, process: subprocess.Popen[bytes], audio_path: Path) -> None:
         process.wait()
@@ -1747,6 +2025,11 @@ class DesktopApi:
             "paused": process_playing and self.preview_paused,
             "preparing": self.preview_preparing,
             "error": self.preview_error,
+            "readingOffset": (
+                self._preview_reading_offset()
+                if self.preview_native or process_playing
+                else None
+            ),
         }
         self.preview_error = None
         return status
@@ -1756,6 +2039,7 @@ class DesktopApi:
         if not process or process.poll() is not None or not process.stdin:
             raise RuntimeError("The current audio player does not support pausing.")
         if not self.preview_paused:
+            self.preview_reading_paused_offset = self._preview_reading_offset()
             try:
                 if sys.platform.startswith("linux"):
                     os.kill(process.pid, signal.SIGSTOP)
@@ -1772,6 +2056,18 @@ class DesktopApi:
         if not process or process.poll() is not None or not process.stdin:
             raise RuntimeError("There is no paused audio playback to resume.")
         if self.preview_paused:
+            previous_start = self.preview_reading_start
+            previous_end = self.preview_reading_end
+            previous_duration = self.preview_reading_duration
+            paused_offset = self.preview_reading_paused_offset
+            remaining_fraction = (
+                (previous_end - paused_offset) / (previous_end - previous_start)
+                if previous_end > previous_start
+                else 0.0
+            )
+            self.preview_reading_start = paused_offset
+            self.preview_reading_duration = previous_duration * max(0.0, min(1.0, remaining_fraction))
+            self.preview_reading_started_at = time.monotonic()
             try:
                 if sys.platform.startswith("linux"):
                     os.kill(process.pid, signal.SIGCONT)
@@ -1804,6 +2100,11 @@ class DesktopApi:
         self.preview_paused = False
         self.preview_preparing = False
         self.preview_error = None
+        self.preview_reading_started_at = 0.0
+        self.preview_reading_start = 0
+        self.preview_reading_end = 0
+        self.preview_reading_duration = 0.0
+        self.preview_reading_paused_offset = 0
         if self.preview_audio_path and not was_preparing:
             self.preview_audio_path.unlink(missing_ok=True)
             self.preview_audio_path = None
@@ -1811,25 +2112,72 @@ class DesktopApi:
             self.preview_audio_path = None
         return {"stopped": True}
 
-    def save_pronunciations(self, items: list[dict[str, Any]]) -> dict[str, bool]:
-        seen: set[str] = set()
-        clean_items = []
-        for item in items:
-            keyword = str(item.get("keyword", "")).strip()
-            pronounce = str(item.get("pronounce", "")).strip()
-            if not keyword or not pronounce:
-                raise ValueError("Each pronunciation needs both a word and a spoken form.")
-            if keyword in seen:
-                raise ValueError(f'The pronunciation word "{keyword}" is duplicated.')
-            seen.add(keyword)
-            clean_items.append(
-                {"keyword": keyword, "pronounce": pronounce, "activated": bool(item.get("activated", True))}
-            )
-        DATA_ROOT.mkdir(parents=True, exist_ok=True)
-        temporary_path = PRONUNCIATIONS_PATH.with_suffix(".tmp")
-        temporary_path.write_text(json.dumps(clean_items, indent=2, ensure_ascii=False), encoding="utf-8")
-        temporary_path.replace(PRONUNCIATIONS_PATH)
-        return {"saved": True}
+    def _preview_reading_offset(self) -> int:
+        if self.preview_paused:
+            return self.preview_reading_paused_offset
+        if not self.preview_reading_started_at or self.preview_reading_duration <= 0:
+            return self.preview_reading_start
+        progress = (time.monotonic() - self.preview_reading_started_at) / self.preview_reading_duration
+        progress = max(0.0, min(1.0, progress))
+        return round(
+            self.preview_reading_start
+            + (self.preview_reading_end - self.preview_reading_start) * progress
+        )
+
+    def save_pronunciations(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        clean_items = _normalize_pronunciations(items)
+        destination = _dialog_path(self.window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            save_filename="pronunciations.json",
+            file_types=("JSON files (*.json)",),
+        ))
+        if not destination:
+            return {"cancelled": True}
+        destination = destination.with_suffix(".json")
+        _write_json_file(destination, clean_items)
+        _write_json_file(PRONUNCIATIONS_PATH, clean_items)
+        return {"cancelled": False, "path": str(destination)}
+
+    def load_pronunciations(self) -> dict[str, Any]:
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        path = _dialog_path(self.window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            allow_multiple=False,
+            file_types=("JSON files (*.json)",),
+        ))
+        if not path:
+            return {"cancelled": True}
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"Could not load pronunciation dictionary: {error}") from error
+        clean_items = _normalize_pronunciations(items)
+        _write_json_file(PRONUNCIATIONS_PATH, clean_items)
+        return {"cancelled": False, "pronunciations": clean_items}
+
+
+def _normalize_pronunciations(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        raise ValueError("Pronunciation data must be a JSON list.")
+    seen: set[str] = set()
+    clean_items = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Each pronunciation entry must be an object.")
+        keyword = str(item.get("keyword", "")).strip()
+        pronounce = str(item.get("pronounce", "")).strip()
+        if not keyword or not pronounce:
+            raise ValueError("Each pronunciation needs both a word and a spoken form.")
+        if keyword in seen:
+            raise ValueError(f'The pronunciation word "{keyword}" is duplicated.')
+        seen.add(keyword)
+        clean_items.append(
+            {"keyword": keyword, "pronounce": pronounce, "activated": bool(item.get("activated", True))}
+        )
+    return clean_items
 
 
 def main() -> None:
