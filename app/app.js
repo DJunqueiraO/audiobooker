@@ -834,10 +834,57 @@ async function loadFilterProfile() {
   }
 }
 
+function setPdfLoading(progress, stage) {
+  const percent = Math.max(0, Math.min(100, Math.floor(progress)));
+  $("#pdf-loading-title").textContent = stage === "Choose a PDF" ? "Choose a PDF…" : "Opening PDF";
+  $("#pdf-loading-detail").textContent = stage;
+  $("#pdf-loading-progress").style.width = `${percent}%`;
+  $("#pdf-loading-percent").textContent = `${percent}%`;
+  $(".operation-progress").setAttribute("aria-valuenow", String(percent));
+  ["#open-pdf", "#filters-open-pdf"].forEach((selector) => {
+    const button = $(selector);
+    if (!button.dataset.originalHtml) button.dataset.originalHtml = button.innerHTML;
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.setAttribute("aria-busy", "true");
+    button.innerHTML = `<span class="button-loading-spinner" aria-hidden="true"></span>${percent ? `Opening PDF ${percent}%` : "Opening PDF…"}`;
+  });
+}
+
+function finishPdfLoading() {
+  const overlay = $("#pdf-loading-overlay");
+  overlay.classList.add("hidden");
+  overlay.setAttribute("aria-hidden", "true");
+  ["#open-pdf", "#filters-open-pdf"].forEach((selector) => {
+    const button = $(selector);
+    if (button.dataset.originalHtml) {
+      button.innerHTML = button.dataset.originalHtml;
+      delete button.dataset.originalHtml;
+    }
+    button.disabled = false;
+    button.classList.remove("is-loading");
+    button.setAttribute("aria-busy", "false");
+  });
+}
+
 async function openPdf() {
+  const overlay = $("#pdf-loading-overlay");
+  overlay.classList.remove("hidden");
+  overlay.setAttribute("aria-hidden", "false");
+  setPdfLoading(0, "Choose a PDF");
   try {
-    const result = await window.pywebview.api.open_pdf();
-    if (result.cancelled) return;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const started = await window.pywebview.api.start_open_pdf();
+    if (started.cancelled) return;
+    let status;
+    do {
+      status = await window.pywebview.api.get_pdf_open_progress(started.token);
+      setPdfLoading(status.progress, status.stage);
+      if (!status.done) await delay(150);
+    } while (!status.done);
+    if (status.error) throw new Error(status.error);
+    const result = status.result;
+    if (!result) throw new Error("The PDF could not be loaded.");
     state.documentLoaded = true;
     state.styles = result.styles;
     state.selectedStyles.clear();
@@ -859,6 +906,8 @@ async function openPdf() {
     scheduleSessionPersist();
   } catch (error) {
     notify(error.message || String(error), true);
+  } finally {
+    finishPdfLoading();
   }
 }
 
@@ -1515,6 +1564,7 @@ function updateVoiceNote() {
 
 function renderVoiceOptions(result) {
   const select = $("#voice-select");
+  $(".voice-select").classList.remove("is-checking");
   select.replaceChildren();
   for (const voice of result.voices || []) {
     const option = document.createElement("option");
@@ -1534,8 +1584,9 @@ function renderVoiceOptions(result) {
 async function checkConfiguredVoice() {
   const checkId = ++state.voiceCheckId;
   const select = $("#voice-select");
+  $(".voice-select").classList.add("is-checking");
   const option = document.createElement("option");
-  option.textContent = "Checking IVONA Ricardo…";
+  option.textContent = "Checking SAPI…";
   option.disabled = true;
   option.dataset.note = "Starting the selected Wine instance and checking SAPI5.";
   select.replaceChildren(option);
@@ -1611,6 +1662,7 @@ async function chooseWinePrefix() {
 
 function showVoiceError(message) {
   const select = $("#voice-select");
+  $(".voice-select").classList.remove("is-checking");
   const option = document.createElement("option");
   option.textContent = "IVONA Ricardo unavailable";
   option.disabled = true;
@@ -2099,8 +2151,9 @@ document.addEventListener("keydown", async (event) => {
 
 window.addEventListener("pywebviewready", async () => {
   const voiceSelect = $("#voice-select");
+  $(".voice-select").classList.add("is-checking");
   const checkingOption = document.createElement("option");
-  checkingOption.textContent = "Checking IVONA Ricardo…";
+  checkingOption.textContent = "Checking SAPI…";
   checkingOption.disabled = true;
   checkingOption.dataset.note = "Checking SAPI5 through Wine. This may take several seconds.";
   voiceSelect.replaceChildren(checkingOption);

@@ -92,7 +92,9 @@ one-file extraction directory.
 ## Open and filter a PDF
 
 Choose **Open PDF** to extract text and discover the document's font families
-and sizes. In **Filters**, trim a configurable number of PDF points from the
+and sizes. A progress overlay reports page extraction while a large PDF loads,
+and the narrator selector shows a spinner while SAPI/IVONA availability is
+being checked. In **Filters**, trim a configurable number of PDF points from the
 top or bottom of every page. Select styles to remove, or switch to **Keep only
 selected styles**. For large books, the editor displays up to 50 pages at a
 time. Use the up/down arrows beside Find, Replace, and Pause to move between

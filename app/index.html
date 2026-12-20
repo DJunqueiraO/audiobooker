@@ -73,7 +73,14 @@
           <div class="editor-footer"><span id="word-count">0 words</span><span>Ctrl+S to save · Ctrl+Shift+S to save as</span></div>
         </div>
         <div class="voice-card">
-          <div class="voice-select"><label for="voice-select">NARRATOR VOICE</label><select id="voice-select" disabled><option value="">Checking IVONA Ricardo…</option></select><p class="voice-note hidden" id="voice-note"></p></div>
+          <div class="voice-select is-checking">
+            <label for="voice-select">NARRATOR VOICE</label>
+            <div class="voice-control">
+              <select id="voice-select" disabled><option value="">Checking SAPI…</option></select>
+              <span class="voice-loading-indicator" aria-hidden="true"></span>
+            </div>
+            <p class="voice-note hidden" id="voice-note"></p>
+          </div>
           <div class="slider-control"><label for="rate-slider">Speed <span id="rate-value">1.0×</span></label><input id="rate-slider" type="range" min="0.5" max="2" step="0.1" value="1"></div>
           <div class="slider-control"><label for="pitch-slider">Pitch <span id="pitch-value">1.0×</span></label><input id="pitch-slider" type="range" min="0.7" max="1.4" step="0.05" value="1"></div>
         </div>
@@ -179,6 +186,17 @@
       </div>
       <div class="toast hidden" id="toast" role="status"></div>
     </main>
+  </div>
+  <div class="operation-overlay hidden" id="pdf-loading-overlay" role="status" aria-live="polite" aria-hidden="true">
+    <div class="operation-dialog">
+      <span class="operation-spinner" aria-hidden="true"></span>
+      <div class="operation-title" id="pdf-loading-title">Opening PDF</div>
+      <div class="operation-detail" id="pdf-loading-detail">Preparing to read the document…</div>
+      <div class="operation-progress" role="progressbar" aria-label="PDF loading progress" aria-valuemin="0" aria-valuemax="100">
+        <span id="pdf-loading-progress"></span>
+      </div>
+      <div class="operation-percent" id="pdf-loading-percent">0%</div>
+    </div>
   </div>
   <div class="reading-underline-layer" id="reading-underline-layer" aria-hidden="true"></div>
   <div class="reading-caret hidden" id="reading-caret" aria-hidden="true"></div>

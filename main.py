@@ -457,11 +457,17 @@ def _combine_voice_options() -> tuple[list[dict[str, Any]], str | None]:
     )
 
 
-def extract_pdf(path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def extract_pdf(
+    path: str,
+    progress: Callable[[int, int], None] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     pages: list[dict[str, Any]] = []
     styles: dict[tuple[str, float], int] = {}
     with pdfplumber.open(path) as pdf:
-        for page in pdf.pages:
+        page_total = len(pdf.pages)
+        if progress:
+            progress(0, page_total)
+        for page_number, page in enumerate(pdf.pages, start=1):
             chars = []
             for char in page.chars:
                 font = str(char.get("fontname", "Unknown"))
@@ -484,6 +490,8 @@ def extract_pdf(path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             pages.append(
                 {"width": float(page.width), "height": float(page.height), "chars": chars}
             )
+            if progress:
+                progress(page_number, page_total)
     style_list = [
         {"id": f"{font}|{size:g}", "font": font, "size": size, "count": count}
         for (font, size), count in sorted(styles.items(), key=lambda item: (-item[0][1], item[0][0]))
@@ -945,6 +953,9 @@ class DesktopApi:
         self.audio_export_lock = threading.RLock()
         self.audio_export_token: str | None = None
         self.audio_export_status: dict[str, dict[str, Any]] = {}
+        self.pdf_open_lock = threading.RLock()
+        self.pdf_open_token: str | None = None
+        self.pdf_open_status: dict[str, dict[str, Any]] = {}
         self.wine_voice_bridge: subprocess.Popen[str] | None = None
         self.wine_voice_root: Path | None = None
         self.wine_voice_lock = threading.Lock()
@@ -1230,8 +1241,114 @@ class DesktopApi:
             return {"cancelled": True}
         return self._load_pdf(path)
 
-    def _load_pdf(self, path: Path) -> dict[str, Any]:
-        self.pages, self.styles = extract_pdf(str(path))
+    def start_open_pdf(self) -> dict[str, Any]:
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        with self.pdf_open_lock:
+            if self.pdf_open_token:
+                status = self.pdf_open_status.get(self.pdf_open_token, {})
+                if not status.get("done"):
+                    raise RuntimeError("A PDF is already being opened.")
+            self.pdf_open_status = {
+                key: value
+                for key, value in self.pdf_open_status.items()
+                if not value.get("done")
+            }
+            token = uuid.uuid4().hex
+            self.pdf_open_token = token
+            self.pdf_open_status[token] = {
+                "progress": 0.0,
+                "stage": "Choose a PDF",
+                "done": False,
+                "cancelled": False,
+                "error": None,
+                "result": None,
+            }
+
+        try:
+            path = _dialog_path(self.window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=False,
+                file_types=("PDF files (*.pdf)",),
+            ))
+        except Exception:
+            with self.pdf_open_lock:
+                self.pdf_open_status.pop(token, None)
+                if self.pdf_open_token == token:
+                    self.pdf_open_token = None
+            raise
+        if not path:
+            with self.pdf_open_lock:
+                self.pdf_open_status[token].update(done=True, cancelled=True)
+                if self.pdf_open_token == token:
+                    self.pdf_open_token = None
+            return {"cancelled": True}
+
+        with self.pdf_open_lock:
+            self.pdf_open_status[token].update(
+                stage="Reading PDF pages",
+                name=path.name,
+            )
+        worker = threading.Thread(
+            target=self._run_pdf_open,
+            args=(token, path),
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError as error:
+            with self.pdf_open_lock:
+                self.pdf_open_status[token].update(done=True, error=str(error))
+                if self.pdf_open_token == token:
+                    self.pdf_open_token = None
+            raise
+        return {"cancelled": False, "token": token}
+
+    def _run_pdf_open(self, token: str, path: Path) -> None:
+        def update_progress(completed_pages: int, total_pages: int) -> None:
+            progress = (
+                95.0 if total_pages == 0
+                else 95.0 * completed_pages / total_pages
+            )
+            stage = (
+                "Preparing document"
+                if completed_pages == total_pages
+                else f"Reading PDF pages {completed_pages}/{total_pages}"
+            )
+            with self.pdf_open_lock:
+                status = self.pdf_open_status.get(token)
+                if status and not status["done"]:
+                    status.update(progress=progress, stage=stage)
+
+        try:
+            result = self._load_pdf(path, update_progress)
+        except Exception as error:
+            with self.pdf_open_lock:
+                status = self.pdf_open_status[token]
+                status.update(done=True, error=str(error), stage="Could not open PDF")
+                if self.pdf_open_token == token:
+                    self.pdf_open_token = None
+            return
+        with self.pdf_open_lock:
+            status = self.pdf_open_status[token]
+            status.update(progress=100.0, done=True, result=result, stage="PDF ready")
+            if self.pdf_open_token == token:
+                self.pdf_open_token = None
+
+    def get_pdf_open_progress(self, token: str) -> dict[str, Any]:
+        with self.pdf_open_lock:
+            status = self.pdf_open_status.get(token)
+            if status is None:
+                raise ValueError("The PDF loading operation could not be found.")
+            return dict(status)
+
+    def _load_pdf(
+        self,
+        path: Path,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> dict[str, Any]:
+        pages, styles = extract_pdf(str(path), progress)
+        self.pages, self.styles = pages, styles
         self.pdf_path = path.resolve()
         self.saved_text_path = None
         self.filter_options = {}
