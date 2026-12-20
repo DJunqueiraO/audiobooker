@@ -1,6 +1,7 @@
 voices/
 in/
 out/
+build/
 
 .old
 .idea

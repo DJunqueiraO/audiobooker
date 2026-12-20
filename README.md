@@ -67,6 +67,28 @@ source prefix or replaces an existing app prefix. The gear menu lets you choose
 any Wine prefix instead; the selected prefix is used for voice detection,
 preview, and MP3 export.
 
+## Build standalone applications
+
+Install the runtime requirements and PyInstaller in the Python environment
+used for building:
+
+```shell
+python -m pip install -r requirements.txt pyinstaller
+```
+
+Run `./build_linux.sh` on Linux to create the single-file executable
+`build/TextReader`. Run `build_windows.sh` from Git Bash on Windows with native
+Windows Python to create `build/TextReader.exe`; PyInstaller cannot cross-build
+Windows executables from Linux. Both builds embed the web UI, application
+assets, default pronunciation data, and the application icon. If a `voices/`
+directory is present, its files are bundled too. The Windows executable uses
+the native registered SAPI5 IVONA voice through `pyttsx3`; the Linux executable
+uses the Wine SAPI5 bridge. IVONA still needs to be installed, registered, and
+activated in Windows or in the configured Wine prefix respectively, and the
+Windows WebView2 Runtime must be installed. Frozen builds keep user data in
+the operating system's application-data directory instead of the temporary
+one-file extraction directory.
+
 ## Open and filter a PDF
 
 Choose **Open PDF** to extract text and discover the document's font families
@@ -103,9 +125,13 @@ next launch.
 ## Narration and exports
 
 Choose IVONA Ricardo and adjust the speed and pitch before playing the text or
-exporting an MP3. Place the editor cursor where reading should begin, then click
-**Play text**. The button changes to **Pause** during playback and **Resume**
-while paused; **Stop** ends playback so you can choose another starting point.
+exporting an MP3. Export MP3 includes the entire filtered document across every
+PDF section, including saved edits, and synthesizes speech in sentence-aware
+chunks to support long documents while preserving pause markers. Its button
+shows synthesis and MP3-encoding progress until the export completes. Place the
+editor cursor where reading should begin, then click **Play text**. The button
+changes to **Pause** during playback and **Resume** while paused; **Stop** ends
+playback so you can choose another starting point.
 If there is no caret or selection in the editor, playback begins at the start
 of the text. A non-editable green reading caret follows the spoken position,
 the current sentence is underlined in green, and the PDF preview follows the

@@ -15,18 +15,34 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import wave
 import argparse
 import queue
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import Any, Callable
 
 import pdfplumber
 import webview
 
-APP_ROOT = Path(__file__).resolve().parent
+APP_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 WEB_ROOT = APP_ROOT / "app"
-DATA_ROOT = APP_ROOT / "data"
+if getattr(sys, "frozen", False):
+    if sys.platform == "win32":
+        _USER_DATA_ROOT = Path(
+            os.environ.get("LOCALAPPDATA")
+            or os.environ.get("APPDATA")
+            or Path.home() / "AppData" / "Local"
+        )
+    elif sys.platform == "darwin":
+        _USER_DATA_ROOT = Path.home() / "Library" / "Application Support"
+    else:
+        _USER_DATA_ROOT = Path(
+            os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
+        )
+    DATA_ROOT = _USER_DATA_ROOT / "text-reader"
+else:
+    DATA_ROOT = APP_ROOT / "data"
 PRONUNCIATIONS_PATH = DATA_ROOT / "pronunciations.json"
 PAUSE_PATTERN = re.compile(r"\[PAUSE:\s*(\d+(?:\.\d+)?)\s*\]", re.IGNORECASE)
 PAGES_PER_SECTION = 50
@@ -44,9 +60,13 @@ _APP_SETTINGS_LOCK = threading.RLock()
 
 
 def _read_pronunciations() -> list[dict[str, Any]]:
-    if not PRONUNCIATIONS_PATH.exists():
-        return []
-    with PRONUNCIATIONS_PATH.open(encoding="utf-8") as file:
+    path = PRONUNCIATIONS_PATH
+    if not path.exists():
+        bundled_default = APP_ROOT / "data" / "pronunciations.json"
+        if not getattr(sys, "frozen", False) or not bundled_default.is_file():
+            return []
+        path = bundled_default
+    with path.open(encoding="utf-8") as file:
         data = json.load(file)
     if not isinstance(data, list):
         raise ValueError("Pronunciation data must be a JSON list.")
@@ -630,11 +650,13 @@ def _synthesize_wav(text: str, output_path: Path, voice_id: str, rate: int) -> N
     if not voice:
         raise RuntimeError("IVONA Ricardo is not registered with the Windows SAPI5 speech engine.")
     engine = pyttsx3.init()
-    engine.setProperty("voice", voice["id"])
-    engine.setProperty("rate", rate)
-    engine.save_to_file(text, str(output_path))
-    engine.runAndWait()
-    engine.stop()
+    try:
+        engine.setProperty("voice", voice["id"])
+        engine.setProperty("rate", rate)
+        engine.save_to_file(text, str(output_path))
+        engine.runAndWait()
+    finally:
+        engine.stop()
     if not output_path.exists() or output_path.stat().st_size == 0:
         raise RuntimeError("The speech engine did not create an audio file.")
 
@@ -725,21 +747,38 @@ def _speech_word_offsets(
 
 
 def _build_wav(
-    text: str, voice_id: str, rate: int, output_path: Path, pitch: float = 1.0
+    text: str,
+    voice_id: str,
+    rate: int,
+    output_path: Path,
+    pitch: float = 1.0,
+    progress: Callable[[float, str], None] | None = None,
 ) -> None:
-    segments = PAUSE_PATTERN.split(text)
+    segments = _narration_stream_items_with_offsets(text)
+    total_speech_chars = sum(
+        len(str(value)) for kind, value, _start, _end in segments if kind == "speech"
+    )
+    completed_speech_chars = 0
+    if progress:
+        progress(0, "Synthesizing speech")
     with tempfile.TemporaryDirectory(prefix="text-reader-") as temp_dir:
         temp = Path(temp_dir)
         wav_parts: list[Path | float] = []
-        for index, value in enumerate(segments):
-            if index % 2:
+        for index, (kind, value, _start, _end) in enumerate(segments):
+            if kind == "pause":
                 duration = float(value)
                 if duration:
                     wav_parts.append(duration)
-            elif value.strip():
-                wav_path = temp / f"speech-{index}.wav"
-                _synthesize_wav(value, wav_path, voice_id, rate)
-                wav_parts.append(wav_path)
+                continue
+            wav_path = temp / f"speech-{index}.wav"
+            _synthesize_wav(str(value), wav_path, voice_id, rate)
+            wav_parts.append(wav_path)
+            completed_speech_chars += len(str(value))
+            if progress:
+                progress(
+                    88 * completed_speech_chars / total_speech_chars,
+                    "Synthesizing speech",
+                )
 
         speech_paths = [part for part in wav_parts if isinstance(part, Path)]
         if not speech_paths:
@@ -779,6 +818,8 @@ def _build_wav(
                         raise RuntimeError("The speech engine produced incompatible audio segments.")
                     output.writeframes(source.readframes(source.getnframes()))
 
+    if progress:
+        progress(90, "Encoding MP3")
     if abs(pitch - 1.0) > 0.01:
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
@@ -803,12 +844,20 @@ def _build_wav(
         adjusted.replace(output_path)
 
 
-def _build_audio(text: str, voice_id: str, rate: int, pitch: float, output_path: Path) -> None:
+def _build_audio(
+    text: str,
+    voice_id: str,
+    rate: int,
+    pitch: float,
+    output_path: Path,
+    progress: Callable[[float, str], None] | None = None,
+) -> None:
     with tempfile.TemporaryDirectory(prefix="text-reader-") as temp_dir:
         combined = Path(temp_dir) / "combined.wav"
-        _build_wav(text, voice_id, rate, combined)
+        _build_wav(text, voice_id, rate, combined, progress=progress)
         with wave.open(str(combined), "rb") as source:
             sample_rate = source.getframerate()
+            duration = source.getnframes() / sample_rate
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             raise RuntimeError("FFmpeg is required to export MP3. Install FFmpeg and try again.")
@@ -820,10 +869,56 @@ def _build_audio(text: str, voice_id: str, rate: int, pitch: float, output_path:
         command = [ffmpeg, "-y", "-loglevel", "error", "-i", str(combined)]
         if filters:
             command.extend(["-af", ",".join(filters)])
-        command.extend(["-codec:a", "libmp3lame", "-q:a", "3", str(output_path)])
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        if result.returncode:
-            raise RuntimeError(result.stderr.strip() or "FFmpeg could not create the MP3 file.")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{output_path.stem}-",
+            suffix=".mp3",
+            dir=output_path.parent,
+        )
+        os.close(descriptor)
+        temporary_output = Path(temporary_name)
+        try:
+            command.extend([
+                "-codec:a", "libmp3lame", "-q:a", "3",
+                "-progress", "pipe:1", "-nostats", str(temporary_output),
+            ])
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if not process.stdout:
+                process.kill()
+                process.wait()
+                raise RuntimeError("Could not read MP3 encoder progress.")
+            last_progress = 90.0
+            for line in process.stdout:
+                key, separator, value = line.strip().partition("=")
+                if not separator or key not in {"out_time_us", "out_time_ms"}:
+                    continue
+                try:
+                    elapsed = int(value) / 1_000_000
+                except ValueError:
+                    continue
+                current_progress = min(99.5, 90 + 9.5 * elapsed / max(duration, 0.001))
+                if current_progress > last_progress:
+                    last_progress = current_progress
+                    if progress:
+                        progress(current_progress, "Encoding MP3")
+            error_output = process.stderr.read() if process.stderr else ""
+            return_code = process.wait()
+            if return_code:
+                raise RuntimeError(error_output.strip() or "FFmpeg could not create the MP3 file.")
+            if not temporary_output.is_file() or temporary_output.stat().st_size == 0:
+                raise RuntimeError("FFmpeg completed without creating a valid MP3 file.")
+            os.replace(temporary_output, output_path)
+            if progress:
+                progress(100, "Export complete")
+        finally:
+            temporary_output.unlink(missing_ok=True)
 
 
 class DesktopApi:
@@ -847,6 +942,9 @@ class DesktopApi:
         self.preview_reading_paused_offset = 0
         self.preview_reading_word_offsets: list[tuple[float, int]] = []
         self.preview_reading_elapsed_before_pause = 0.0
+        self.audio_export_lock = threading.RLock()
+        self.audio_export_token: str | None = None
+        self.audio_export_status: dict[str, dict[str, Any]] = {}
         self.wine_voice_bridge: subprocess.Popen[str] | None = None
         self.wine_voice_root: Path | None = None
         self.wine_voice_lock = threading.Lock()
@@ -1887,6 +1985,129 @@ class DesktopApi:
         _build_audio(text, voice_id, int(rate), float(pitch), destination)
         return {"cancelled": False, "path": str(destination)}
 
+    def start_audio_export(
+        self,
+        text: str,
+        voice_id: str,
+        rate: int,
+        pitch: float,
+        suggested_name: str = "narration.mp3",
+    ) -> dict[str, Any]:
+        if voice_id != IVONA_VOICE_ID:
+            raise ValueError("This application is configured to use IVONA Ricardo only.")
+        if not text.strip():
+            raise ValueError("Add or load text before exporting audio.")
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        with self.audio_export_lock:
+            if self.audio_export_token:
+                status = self.audio_export_status.get(self.audio_export_token, {})
+                if not status.get("done"):
+                    raise RuntimeError("An MP3 export is already in progress.")
+            self.audio_export_status = {
+                key: value
+                for key, value in self.audio_export_status.items()
+                if not value.get("done")
+            }
+            token = uuid.uuid4().hex
+            self.audio_export_token = token
+            self.audio_export_status[token] = {
+                "progress": 0.0,
+                "stage": "Choose a destination",
+                "done": False,
+                "error": None,
+                "path": None,
+            }
+
+        try:
+            path = _dialog_path(self.window.create_file_dialog(
+                webview.FileDialog.SAVE,
+                save_filename=Path(suggested_name).with_suffix(".mp3").name,
+                file_types=("MP3 files (*.mp3)",),
+            ))
+        except Exception:
+            with self.audio_export_lock:
+                self.audio_export_status.pop(token, None)
+                if self.audio_export_token == token:
+                    self.audio_export_token = None
+            raise
+        if not path:
+            with self.audio_export_lock:
+                self.audio_export_status[token] = {
+                    **self.audio_export_status[token],
+                    "done": True,
+                    "stage": "Export cancelled",
+                }
+                if self.audio_export_token == token:
+                    self.audio_export_token = None
+            return {"cancelled": True}
+
+        destination = Path(path).with_suffix(".mp3")
+        with self.audio_export_lock:
+            self.audio_export_status[token] = {
+                **self.audio_export_status[token],
+                "stage": "Starting export",
+                "path": str(destination),
+            }
+        worker = threading.Thread(
+            target=self._run_audio_export,
+            args=(token, text, voice_id, int(rate), float(pitch), destination),
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError as error:
+            with self.audio_export_lock:
+                self.audio_export_status[token] = {
+                    **self.audio_export_status[token],
+                    "done": True,
+                    "error": str(error),
+                }
+                if self.audio_export_token == token:
+                    self.audio_export_token = None
+            raise
+        return {"cancelled": False, "token": token}
+
+    def _run_audio_export(
+        self,
+        token: str,
+        text: str,
+        voice_id: str,
+        rate: int,
+        pitch: float,
+        destination: Path,
+    ) -> None:
+        def update_progress(progress: float, stage: str) -> None:
+            with self.audio_export_lock:
+                status = self.audio_export_status.get(token)
+                if status and not status["done"]:
+                    status["progress"] = max(
+                        float(status["progress"]), min(99.5, float(progress))
+                    )
+                    status["stage"] = stage
+
+        try:
+            _build_audio(text, voice_id, rate, pitch, destination, update_progress)
+        except Exception as error:
+            with self.audio_export_lock:
+                status = self.audio_export_status[token]
+                status.update(done=True, error=str(error), stage="Export failed")
+                if self.audio_export_token == token:
+                    self.audio_export_token = None
+            return
+        with self.audio_export_lock:
+            status = self.audio_export_status[token]
+            status.update(progress=100.0, done=True, stage="Export complete")
+            if self.audio_export_token == token:
+                self.audio_export_token = None
+
+    def get_audio_export_progress(self, token: str) -> dict[str, Any]:
+        with self.audio_export_lock:
+            status = self.audio_export_status.get(token)
+            if status is None:
+                raise ValueError("The MP3 export job could not be found.")
+            return dict(status)
+
     def preview_audio(self, text: str, voice_id: str, rate: int, pitch: float) -> dict[str, bool]:
         if voice_id != IVONA_VOICE_ID:
             raise ValueError("This application is configured to use IVONA Ricardo only.")
@@ -2299,6 +2520,11 @@ class DesktopApi:
             playback_complete = True
         finally:
             producer_cancelled.set()
+            if player and player.stdin and not player.stdin.closed:
+                try:
+                    player.stdin.close()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
             if player and player.poll() is None:
                 player.terminate()
                 try:

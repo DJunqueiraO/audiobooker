@@ -86,7 +86,10 @@
             <button class="button button-muted" id="export-text">↓ &nbsp;Save as TXT</button>
             <button class="button button-muted" id="play-audio" title="Read the text aloud with IVONA Ricardo"><span>▶</span> Play</button>
             <button class="button button-muted button-stop" id="stop-audio" title="Stop reading" aria-label="Stop reading" disabled><span>■</span> Stop</button>
-            <button class="button button-primary" id="export-audio"><span>↓</span> Export MP3</button>
+            <button class="button button-primary" id="export-audio" aria-busy="false" aria-valuemin="0" aria-valuemax="100">
+              <span class="export-progress-fill" aria-hidden="true"></span>
+              <span class="export-button-label"><span>↓</span> Export MP3</span>
+            </button>
           </div>
         </div>
       </section>

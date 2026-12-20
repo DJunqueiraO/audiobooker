@@ -111,6 +111,11 @@ input[type=range]{width:100%;height:4px;accent-color:var(--accent);cursor:pointe
 .style-filter-toggle:disabled{opacity:.45;cursor:not-allowed}
 .export-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .export-actions .button span{margin-right:5px}
+#export-audio{position:relative;min-width:132px;overflow:hidden}
+#export-audio .export-progress-fill{position:absolute;inset:0 auto 0 0;width:0;margin:0;background:#6248bd;transition:width .2s ease}
+#export-audio .export-button-label{position:relative;z-index:1;margin:0;white-space:nowrap}
+#export-audio.is-exporting{border-color:#765dc9;background:#272431;color:#fff;cursor:progress}
+#export-audio:disabled{opacity:1}
 .export-actions #play-audio.is-playing{background:#332a4e;border-color:#a994ff;color:#e6ddff;box-shadow:0 0 0 2px #a994ff35,0 0 16px #a994ff38}
 .export-actions #play-audio.is-paused{background:#272331;border-color:#8171b7;color:#d4caff}
 .export-actions #play-audio:disabled{opacity:.8;cursor:progress}

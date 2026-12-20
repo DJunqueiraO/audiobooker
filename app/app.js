@@ -1152,7 +1152,38 @@ function narrationSettings(sourceText) {
   };
 }
 
+function updateAudioExportButton(progress, stage) {
+  const button = $("#export-audio");
+  const label = $(".export-button-label", button);
+  const percent = Math.max(0, Math.min(100, Math.floor(progress)));
+  button.classList.add("is-exporting");
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.setAttribute("aria-valuenow", String(percent));
+  button.setAttribute("aria-label", `${stage}: ${percent}%`);
+  button.title = stage;
+  $(".export-progress-fill", button).style.width = `${percent}%`;
+  label.textContent = `Exporting... ${percent}%`;
+}
+
+function resetAudioExportButton() {
+  const button = $("#export-audio");
+  button.classList.remove("is-exporting");
+  button.disabled = false;
+  button.setAttribute("aria-busy", "false");
+  button.removeAttribute("aria-valuenow");
+  button.removeAttribute("aria-label");
+  button.removeAttribute("title");
+  $(".export-progress-fill", button).style.width = "0%";
+  $(".export-button-label", button).innerHTML = "<span>↓</span> Export MP3";
+}
+
+const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
 async function exportAudio() {
+  const button = $("#export-audio");
+  if (button.disabled) return;
+  updateAudioExportButton(0, "Preparing export");
   try {
     await syncCurrentSection();
     const text = state.totalPages
@@ -1160,10 +1191,26 @@ async function exportAudio() {
       : editorText();
     if (!text.trim()) return notify("Add or load text before exporting audio.", true);
     const settings = narrationSettings(text);
-    const result = await window.pywebview.api.save_audio(settings.text, settings.voice, settings.rate, settings.pitch);
-    if (!result.cancelled) notify(`MP3 saved to ${result.path}`);
+    const started = await window.pywebview.api.start_audio_export(
+      settings.text,
+      settings.voice,
+      settings.rate,
+      settings.pitch,
+    );
+    if (started.cancelled) return;
+    let status;
+    do {
+      status = await window.pywebview.api.get_audio_export_progress(started.token);
+      updateAudioExportButton(status.progress, status.stage);
+      if (!status.done) await delay(200);
+    } while (!status.done);
+    if (status.error) throw new Error(status.error);
+    notify(`MP3 saved to ${status.path}`);
+    await delay(500);
   } catch (error) {
     notify(error.message || String(error), true);
+  } finally {
+    resetAudioExportButton();
   }
 }
 
