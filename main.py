@@ -119,11 +119,11 @@ def _normalize_filter_options(options: dict[str, Any]) -> dict[str, Any]:
     style_mode = options.get("styleMode", "exclude")
     if style_mode not in {"exclude", "include"}:
         raise ValueError("Style mode must be 'exclude' or 'include'.")
-    selected_styles = options.get("selectedStyles", [])
-    if not isinstance(selected_styles, list) or not all(
+    selected_styles = options.get("selectedStyles") or []
+    if not isinstance(selected_styles, (list, tuple, set)) or not all(
         isinstance(style_id, str) for style_id in selected_styles
     ):
-        raise ValueError("Selected font styles must be a list of IDs.")
+        raise ValueError("Selected font styles must be a collection of IDs.")
     return {
         "headerHeight": header_height,
         "footerHeight": footer_height,
@@ -478,10 +478,11 @@ def filter_pdf_document(
     start_page: int = 0,
     page_count: int | None = None,
 ) -> dict[str, Any]:
-    selected_styles = set(options.get("selectedStyles") or [])
-    include_only = options.get("styleMode") == "include"
-    header = max(0.0, float(options.get("headerHeight", 0) or 0))
-    footer = max(0.0, float(options.get("footerHeight", 0) or 0))
+    normalized_options = _normalize_filter_options(options)
+    selected_styles = set(normalized_options["selectedStyles"])
+    include_only = normalized_options["styleMode"] == "include"
+    header = normalized_options["headerHeight"]
+    footer = normalized_options["footerHeight"]
     ignored_styles = (
         {
             style["id"]
@@ -575,6 +576,8 @@ def filter_pdf_document(
             runs
             and runs[-1]["end"] == offset
             and all(runs[-1][key] == style[key] for key in ("id", "font", "size", "bold", "italic", "page", "pageHeight"))
+            and abs(runs[-1]["top"] - style["top"]) <= 3.0
+            and abs(runs[-1]["bottom"] - style["bottom"]) <= 3.0
         ):
             runs[-1]["end"] += len(value)
             runs[-1]["top"] = min(runs[-1]["top"], style["top"])
@@ -1407,16 +1410,17 @@ class DesktopApi:
         document: dict[str, Any], options: dict[str, Any]
     ) -> dict[str, Any]:
         text = document["text"]
-        selected_styles = set(options.get("selectedStyles") or [])
-        include_only = options.get("styleMode") == "include"
+        normalized_options = _normalize_filter_options(options)
+        selected_styles = set(normalized_options["selectedStyles"])
+        include_only = normalized_options["styleMode"] == "include"
         excluded_styles: set[str] = set()
         if selected_styles and not include_only:
             excluded_styles = selected_styles
         elif selected_styles and include_only:
             all_run_styles = {run.get("id") for run in (document.get("runs") or []) if run.get("id")}
             excluded_styles = all_run_styles - selected_styles
-        header = max(0.0, float(options.get("headerHeight", 0) or 0))
-        footer = max(0.0, float(options.get("footerHeight", 0) or 0))
+        header = normalized_options["headerHeight"]
+        footer = normalized_options["footerHeight"]
 
         def should_remove_run(run: dict[str, Any]) -> bool:
             if run.get("id") in excluded_styles:
@@ -1501,7 +1505,7 @@ class DesktopApi:
             "text": "".join(parts),
             "runs": output_runs,
             "pageBreaks": sorted(
-                {mapped_offset(offset) for offset in document["pageBreaks"]}
+                {mapped_offset(offset) for offset in (document.get("pageBreaks") or [])}
             ),
         }
 

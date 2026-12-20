@@ -217,6 +217,8 @@ function readEditorRuns() {
         && previous.id === run.id
         && previous.page === run.page
         && previous.pageHeight === run.pageHeight
+        && (!Number.isFinite(previous.top) || !Number.isFinite(run.top) || Math.abs(previous.top - run.top) <= 3)
+        && (!Number.isFinite(previous.bottom) || !Number.isFinite(run.bottom) || Math.abs(previous.bottom - run.bottom) <= 3)
       ) {
         previous.end = run.end;
         if (Number.isFinite(run.top)) previous.top = Number.isFinite(previous.top) ? Math.min(previous.top, run.top) : run.top;
