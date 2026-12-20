@@ -518,14 +518,26 @@ function scrollEditorToSelection() {
 
 function clearFindMatchHighlight() {
   editor.classList.remove("find-match-active");
+  if (globalThis.CSS?.highlights) CSS.highlights.delete("audiobooker-find-match");
 }
 
 function renderFindMatchHighlight() {
   const match = state.findMatch;
-  editor.classList.toggle(
-    "find-match-active",
-    Boolean(match && match.sectionIndex === state.sectionIndex && match.end > match.start),
+  const isActiveMatch = Boolean(
+    match && match.sectionIndex === state.sectionIndex && match.end > match.start,
   );
+  editor.classList.toggle("find-match-active", isActiveMatch);
+  if (!globalThis.CSS?.highlights || typeof Highlight === "undefined") return;
+  if (!isActiveMatch) {
+    CSS.highlights.delete("audiobooker-find-match");
+    return;
+  }
+  const start = pointAtOffset(match.start);
+  const end = pointAtOffset(match.end);
+  const range = document.createRange();
+  range.setStart(start.node, start.offset);
+  range.setEnd(end.node, end.offset);
+  CSS.highlights.set("audiobooker-find-match", new Highlight(range));
 }
 
 function cutEditorAtCursor(direction) {
