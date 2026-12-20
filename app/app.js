@@ -15,13 +15,15 @@ const state = {
   sectionIndex: 0,
   sectionCount: 0,
   totalPages: 0,
-  pagesPerSection: 100,
+  documentLoaded: false,
+  pagesPerSection: 50,
   editedSections: new Set(),
   hasEdits: false,
   cursors: [],
   previewPlaying: false,
   previewPaused: false,
   previewPreparing: false,
+  discardingSection: false,
   cursorOffset: 0,
   voiceCheckId: 0,
 };
@@ -206,7 +208,7 @@ function updateSectionControls() {
   next.disabled = !hasSections || state.sectionIndex >= state.sectionCount - 1;
   range.textContent = hasSections
     ? `Pages ${state.sectionIndex * state.pagesPerSection + 1}–${Math.min((state.sectionIndex + 1) * state.pagesPerSection, state.totalPages)} of ${state.totalPages}`
-    : "No PDF loaded";
+    : state.documentLoaded ? "0 pages remaining" : "No PDF loaded";
 }
 
 async function loadSection(sectionIndex) {
@@ -243,6 +245,44 @@ function showSection(result) {
   setSelection(0);
   updateWordCount();
   updateFontStatus();
+}
+
+async function discardEmptySection() {
+  state.discardingSection = true;
+  editor.contentEditable = "false";
+  try {
+    const result = await window.pywebview.api.discard_section(state.sectionIndex);
+    state.undo = [];
+    state.redo = [];
+    state.sectionUndo.clear();
+    state.sectionRedo.clear();
+    state.editedSections.clear();
+    state.styles = result.styles || [];
+    renderStyles();
+    if (result.totalPages > 0) {
+      showSection(result);
+      notify("Empty section discarded. Showing the next pages.");
+    } else {
+      state.sectionIndex = 0;
+      state.sectionCount = 0;
+      state.totalPages = 0;
+      state.pagesPerSection = result.pagesPerSection;
+      state.hasEdits = false;
+      state.lastValue = "";
+      state.cursors = [];
+      renderStyledText("", [], [], 0);
+      updateCursorStatus();
+      updateSectionControls();
+      updateWordCount();
+      updateFontStatus();
+      notify("All pages have been discarded.");
+    }
+  } catch (error) {
+    notify(error.message || String(error), true);
+  } finally {
+    state.discardingSection = false;
+    editor.contentEditable = "true";
+  }
 }
 
 function pointAtOffset(offset) {
@@ -445,6 +485,7 @@ async function openPdf() {
   try {
     const result = await window.pywebview.api.open_pdf();
     if (result.cancelled) return;
+    state.documentLoaded = true;
     state.styles = result.styles;
     state.selectedStyles.clear();
     state.quickStyleIds = [];
@@ -1062,12 +1103,19 @@ $("#save-pronunciations").addEventListener("click", async () => {
 });
 $("#pronunciation-list").addEventListener("input", () => { state.pronunciations = readPronunciationsFromForm(); });
 editor.addEventListener("input", () => {
+  const previousContent = document.createElement("template");
+  previousContent.innerHTML = state.lastValue;
+  const previouslyHadText = Boolean(previousContent.content.textContent.trim());
+  const becameEmpty = state.totalPages > 0 && previouslyHadText && !editorText().trim();
   remember();
   state.hasEdits = true;
   state.cursors = [];
   updateCursorStatus();
   updateWordCount();
   updateFontStatus();
+  if (becameEmpty && !state.discardingSection) {
+    void discardEmptySection();
+  }
 });
 editor.addEventListener("blur", () => {
   state.cursors = [];

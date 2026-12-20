@@ -6,6 +6,7 @@ import json
 import copy
 import os
 import re
+import select
 import signal
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ import threading
 import time
 import wave
 import argparse
+import queue
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -26,7 +28,7 @@ WEB_ROOT = APP_ROOT / "app"
 DATA_ROOT = APP_ROOT / "data"
 PRONUNCIATIONS_PATH = DATA_ROOT / "pronunciations.json"
 PAUSE_PATTERN = re.compile(r"\[PAUSE:\s*(\d+(?:\.\d+)?)\s*\]", re.IGNORECASE)
-PAGES_PER_SECTION = 100
+PAGES_PER_SECTION = 50
 IVONA_VOICE_ID = "ivona:ricardo"
 IVONA_BRIDGE_PATH = APP_ROOT / "app" / "ivona_sapi_bridge.vbs"
 IVONA_PACKAGE_PATH = APP_ROOT / "voices" / "IVONA" / "IVONA 2 Voice"
@@ -566,6 +568,38 @@ def _synthesize_wav(text: str, output_path: Path, voice_id: str, rate: int) -> N
         raise RuntimeError("The speech engine did not create an audio file.")
 
 
+def _speech_chunks(text: str, limit: int = 420) -> list[str]:
+    chunks: list[str] = []
+    remaining = text
+    while len(remaining) > limit:
+        prefix = remaining[: limit + 1]
+        sentence_ends = list(re.finditer(r"[.!?;:][\"')\]]*\s+", prefix))
+        split_at = sentence_ends[-1].end() if sentence_ends else prefix.rfind(" ")
+        if split_at <= 0:
+            split_at = limit
+        chunk, remaining = remaining[:split_at], remaining[split_at:]
+        if chunk.strip():
+            chunks.append(chunk)
+    if remaining.strip():
+        chunks.append(remaining)
+    return chunks
+
+
+def _narration_stream_items(text: str) -> list[tuple[str, str | float]]:
+    items: list[tuple[str, str | float]] = []
+    cursor = 0
+    for marker in PAUSE_PATTERN.finditer(text):
+        items.extend(("speech", chunk) for chunk in _speech_chunks(text[cursor : marker.start()]))
+        duration = float(marker.group(1))
+        if duration:
+            items.append(("pause", duration))
+        cursor = marker.end()
+    items.extend(("speech", chunk) for chunk in _speech_chunks(text[cursor:]))
+    if not any(kind == "speech" for kind, _ in items):
+        raise ValueError("There is no text to convert to speech.")
+    return items
+
+
 def _build_wav(
     text: str, voice_id: str, rate: int, output_path: Path, pitch: float = 1.0
 ) -> None:
@@ -682,6 +716,11 @@ class DesktopApi:
         self.preview_preparing = False
         self.preview_error: str | None = None
         self.preview_request_id = 0
+        self.wine_voice_bridge: subprocess.Popen[str] | None = None
+        self.wine_voice_root: Path | None = None
+        self.wine_voice_lock = threading.Lock()
+        self.wine_voice_start_lock = threading.Lock()
+        self.wine_voice_request_id = 0
         self.filter_options: dict[str, Any] = {}
         self.section_edits: dict[int, dict[str, Any]] = {}
         self.document_undo: list[dict[int, dict[str, Any]]] = []
@@ -710,7 +749,35 @@ class DesktopApi:
         return {"theme": theme}
 
     def check_voice(self) -> dict[str, Any]:
-        voices, voice_error = _combine_voice_options()
+        if sys.platform.startswith("linux"):
+            try:
+                self._ensure_wine_voice_bridge()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                voices = [
+                    {
+                        "id": IVONA_VOICE_ID,
+                        "name": "IVONA Ricardo (Wine SAPI5)",
+                        "available": False,
+                        "default": False,
+                        "source": "ivona",
+                        "note": str(error),
+                    }
+                ]
+                voice_error = None
+            else:
+                voices = [
+                    {
+                        "id": IVONA_VOICE_ID,
+                        "name": "IVONA Ricardo (Wine SAPI5)",
+                        "available": True,
+                        "default": True,
+                        "source": "ivona",
+                        "note": "",
+                    }
+                ]
+                voice_error = None
+        else:
+            voices, voice_error = _combine_voice_options()
         return {
             "voices": voices,
             "defaultVoice": next(
@@ -720,6 +787,140 @@ class DesktopApi:
             "voiceError": voice_error,
             "winePrefix": str(_ivona_wine_prefix()) if sys.platform.startswith("linux") else "",
         }
+
+    def _ensure_wine_voice_bridge(self) -> subprocess.Popen[str]:
+        process = self.wine_voice_bridge
+        if process and process.poll() is None:
+            return process
+        with self.wine_voice_start_lock:
+            process = self.wine_voice_bridge
+            if process and process.poll() is None:
+                return process
+            self.wine_voice_bridge = None
+            if self.wine_voice_root:
+                shutil.rmtree(self.wine_voice_root, ignore_errors=True)
+            root = Path(tempfile.mkdtemp(prefix="text-reader-ivona-engine-"))
+            input_directory = root / "input"
+            output_directory = root / "output"
+            input_directory.mkdir()
+            output_directory.mkdir()
+            request_path = root / "request"
+            stop_path = root / "stop"
+            environment = os.environ.copy()
+            environment["WINEDEBUG"] = "-all"
+            environment["WINEPREFIX"] = str(_ivona_wine_prefix())
+            command = _wine_bridge_command(
+                "serve",
+                str(input_directory),
+                str(output_directory),
+                str(request_path),
+                str(stop_path),
+            )
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=environment,
+            )
+            if not process.stdout:
+                process.terminate()
+                raise RuntimeError("Could not read the IVONA Wine bridge status.")
+            readable, _, _ = select.select([process.stdout], [], [], 45)
+            response = process.stdout.readline().strip() if readable else ""
+            if response != "IVONA_SERVER_READY":
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                shutil.rmtree(root, ignore_errors=True)
+                raise RuntimeError(
+                    response.partition("=")[2]
+                    if response.startswith("IVONA_ERROR=")
+                    else response or "Wine SAPI did not start the persistent IVONA engine."
+                )
+            self.wine_voice_root = root
+            self.wine_voice_bridge = process
+            return process
+
+    def _synthesize_warm_voice_chunk(
+        self,
+        text: str,
+        rate: int,
+        request_id: int,
+        cancelled: threading.Event | None = None,
+    ) -> Path:
+        with self.wine_voice_lock:
+            process = self._ensure_wine_voice_bridge()
+            if not process.stdout or not self.wine_voice_root:
+                raise RuntimeError("The persistent IVONA engine is not available.")
+            self.wine_voice_request_id += 1
+            engine_request = str(self.wine_voice_request_id)
+            input_path = self.wine_voice_root / "input" / f"{engine_request}.txt"
+            output_path = self.wine_voice_root / "output" / f"{engine_request}.wav"
+            done_path = output_path.with_suffix(".wav.done")
+            input_path.write_text(text, encoding="utf-16")
+            request_path = self.wine_voice_root / "request"
+            temporary_request = self.wine_voice_root / "request.tmp"
+            temporary_request.write_text(
+                f"{engine_request}|{max(-10, min(10, round((rate / 200 - 1) * 10)))}",
+                encoding="ascii",
+            )
+            os.replace(temporary_request, request_path)
+            while True:
+                if request_id != self.preview_request_id or (
+                    cancelled and cancelled.is_set()
+                ):
+                    raise RuntimeError("Narration was cancelled.")
+                if process.poll() is not None:
+                    response = ""
+                    if select.select([process.stdout], [], [], 0)[0]:
+                        response = process.stdout.readline().strip()
+                    detail = (
+                        response.partition("=")[2]
+                        if response.startswith("IVONA_ERROR=")
+                        else response
+                    )
+                    raise RuntimeError(
+                        detail or "The persistent IVONA Wine engine stopped unexpectedly."
+                    )
+                if done_path.is_file():
+                    if not output_path.is_file():
+                        raise RuntimeError("IVONA reported success without creating its WAV chunk.")
+                    done_path.unlink()
+                    input_path.unlink(missing_ok=True)
+                    return output_path
+                time.sleep(0.05)
+
+    def close(self) -> None:
+        self.stop_preview()
+        self._stop_wine_voice_bridge()
+
+    def _stop_wine_voice_bridge(self) -> None:
+        process = self.wine_voice_bridge
+        self.wine_voice_bridge = None
+        if process and process.poll() is None:
+            if self.wine_voice_root:
+                (self.wine_voice_root / "stop").touch()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        if self.wine_voice_root:
+            shutil.rmtree(self.wine_voice_root, ignore_errors=True)
+            self.wine_voice_root = None
 
     def get_wine_settings(self) -> dict[str, str]:
         if not sys.platform.startswith("linux"):
@@ -735,7 +936,11 @@ class DesktopApi:
                 "The selected folder is not a Wine prefix. It must contain "
                 "system.reg, user.reg, and drive_c."
             )
+        current_prefix = _ivona_wine_prefix().resolve()
         _write_app_settings(winePrefix=str(prefix))
+        if prefix != current_prefix:
+            self.stop_preview()
+            self._stop_wine_voice_bridge()
         return {"winePrefix": str(prefix)}
 
     def select_wine_prefix(self) -> dict[str, Any]:
@@ -843,6 +1048,56 @@ class DesktopApi:
             "pagesPerSection": PAGES_PER_SECTION,
         }
         return {"saved": True}
+
+    def discard_section(self, section_index: int) -> dict[str, Any]:
+        start_page, page_count = self._section_bounds(section_index)
+        del self.pages[start_page : start_page + page_count]
+        total_pages = len(self.pages)
+        section_count = (total_pages + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION
+
+        shifted_edits: dict[int, dict[str, Any]] = {}
+        for old_index, document in self.section_edits.items():
+            if old_index == section_index:
+                continue
+            new_index = old_index - 1 if old_index > section_index else old_index
+            shifted_document = dict(document)
+            if old_index > section_index:
+                shifted_document["pageStart"] -= page_count
+                shifted_document["pageEnd"] -= page_count
+            shifted_document["totalPages"] = total_pages
+            shifted_edits[new_index] = shifted_document
+        self.section_edits = shifted_edits
+
+        style_counts: dict[tuple[str, float], int] = {}
+        for page in self.pages:
+            for char in page["chars"]:
+                key = (str(char["font"]), float(char["size"]))
+                style_counts[key] = style_counts.get(key, 0) + 1
+        self.styles = [
+            {"id": f"{font}|{size:g}", "font": font, "size": size, "count": count}
+            for (font, size), count in sorted(
+                style_counts.items(), key=lambda item: (-item[0][1], item[0][0])
+            )
+        ]
+        self.document_undo.clear()
+        self.document_redo.clear()
+
+        if not section_count:
+            self.section_edits.clear()
+            return {
+                "text": "",
+                "runs": [],
+                "pageBreaks": [],
+                "pageStart": 0,
+                "pageEnd": 0,
+                "totalPages": 0,
+                "pagesPerSection": PAGES_PER_SECTION,
+                "sectionIndex": 0,
+                "sectionCount": 0,
+                "styles": self.styles,
+            }
+        next_index = min(section_index, section_count - 1)
+        return {**self.get_section(next_index), "styles": self.styles}
 
     def apply_filters(self, options: dict[str, Any], section_index: int = 0) -> dict[str, Any]:
         if not self.pages:
@@ -1103,6 +1358,11 @@ class DesktopApi:
         audio_path: Path,
     ) -> None:
         try:
+            if sys.platform.startswith("linux"):
+                self._prepare_streaming_preview(
+                    request_id, text, voice_id, rate, pitch, audio_path
+                )
+                return
             _build_wav(text, voice_id, rate, audio_path, pitch)
             if request_id != self.preview_request_id:
                 audio_path.unlink(missing_ok=True)
@@ -1195,6 +1455,253 @@ class DesktopApi:
                 self.preview_preparing = False
                 self.preview_audio_path = None
                 self.preview_error = str(error)
+
+    def _prepare_streaming_preview(
+        self,
+        request_id: int,
+        text: str,
+        voice_id: str,
+        rate: int,
+        pitch: float,
+        audio_path: Path,
+    ) -> None:
+        ffplay = shutil.which("ffplay")
+        if not ffplay:
+            raise RuntimeError("FFplay is required for Linux audio preview.")
+        if abs(pitch - 1.0) > 0.01 and not shutil.which("ffmpeg"):
+            raise RuntimeError("FFmpeg is required to adjust pitch during preview.")
+        if voice_id != IVONA_VOICE_ID:
+            raise ValueError("This application is configured to use IVONA Ricardo only.")
+
+        items = _narration_stream_items(text)
+        player: subprocess.Popen[bytes] | None = None
+        playback_complete = False
+        stream_channels: int | None = None
+        stream_sample_rate: int | None = None
+        audio_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=2)
+        producer_cancelled = threading.Event()
+
+        def verify_active() -> None:
+            if request_id != self.preview_request_id:
+                raise RuntimeError("Narration was cancelled.")
+
+        def write_audio(data: bytes) -> None:
+            verify_active()
+            if not data:
+                return
+            if not player or not player.stdin or player.poll() is not None:
+                raise RuntimeError("FFplay stopped while narration was streaming.")
+            try:
+                player.stdin.write(data)
+                player.stdin.flush()
+            except (BrokenPipeError, OSError) as error:
+                raise RuntimeError(f"Could not stream narration to FFplay: {error}") from error
+
+        def write_silence(duration: float, channels: int, sample_rate: int) -> None:
+            bytes_per_frame = channels * 2
+            remaining_frames = int(duration * sample_rate)
+            silence = bytes(8192 * bytes_per_frame)
+            while remaining_frames:
+                frames = min(8192, remaining_frames)
+                write_audio(silence[: frames * bytes_per_frame])
+                remaining_frames -= frames
+
+        def publish(kind: str, value: Any) -> bool:
+            while (
+                request_id == self.preview_request_id
+                and not producer_cancelled.is_set()
+            ):
+                try:
+                    audio_queue.put((kind, value), timeout=0.1)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def produce_audio() -> None:
+            try:
+                for kind, value in items:
+                    if request_id != self.preview_request_id or producer_cancelled.is_set():
+                        return
+                    if kind == "pause":
+                        if not publish(kind, value):
+                            return
+                        continue
+                    output_path = self._synthesize_warm_voice_chunk(
+                        str(value), rate, request_id, producer_cancelled
+                    )
+                    if not publish(kind, output_path):
+                        output_path.unlink(missing_ok=True)
+                        return
+                publish("done", None)
+            except Exception as error:
+                publish("error", error)
+
+        try:
+            verify_active()
+            self._ensure_wine_voice_bridge()
+            producer = threading.Thread(target=produce_audio, daemon=True)
+            producer.start()
+            pending_pause = 0.0
+            while True:
+                verify_active()
+                try:
+                    kind, value = audio_queue.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if kind == "done":
+                    break
+                if kind == "error":
+                    raise value
+                if kind == "pause":
+                    pending_pause += float(value)
+                    if player:
+                        if stream_channels is None or stream_sample_rate is None:
+                            raise RuntimeError("The audio stream format is unavailable.")
+                        write_silence(float(value), stream_channels, stream_sample_rate)
+                        pending_pause = 0.0
+                    continue
+
+                output_path = Path(value)
+                playable_path = output_path
+                try:
+                    with wave.open(str(output_path), "rb") as source:
+                        channels = source.getnchannels()
+                        sample_width = source.getsampwidth()
+                        sample_rate = source.getframerate()
+                        if sample_width != 2:
+                            raise RuntimeError(
+                                "IVONA must produce 16-bit PCM audio for streaming playback."
+                            )
+                        if stream_channels is not None and (
+                            channels != stream_channels or sample_rate != stream_sample_rate
+                        ):
+                            raise RuntimeError(
+                                "IVONA produced incompatible audio formats between speech chunks."
+                            )
+                        stream_channels = channels
+                        stream_sample_rate = sample_rate
+
+                    if abs(pitch - 1.0) > 0.01:
+                        verify_active()
+                        playable_path = output_path.with_name(
+                            f"{output_path.stem}-pitch.wav"
+                        )
+                        result = subprocess.run(
+                            [
+                                shutil.which("ffmpeg") or "ffmpeg",
+                                "-y",
+                                "-loglevel",
+                                "error",
+                                "-i",
+                                str(output_path),
+                                "-af",
+                                f"asetrate={sample_rate}*{pitch:.3f},aresample={sample_rate},atempo={1 / pitch:.5f}",
+                                "-c:a",
+                                "pcm_s16le",
+                                str(playable_path),
+                            ],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        if result.returncode:
+                            raise RuntimeError(
+                                result.stderr.strip() or "FFmpeg could not adjust preview pitch."
+                            )
+
+                    if not player:
+                        verify_active()
+                        player = subprocess.Popen(
+                            [
+                                ffplay,
+                                "-nodisp",
+                                "-autoexit",
+                                "-loglevel",
+                                "error",
+                                "-probesize",
+                                "32",
+                                "-analyzeduration",
+                                "0",
+                                "-f",
+                                "s16le",
+                                "-ar",
+                                str(sample_rate),
+                                "-ch_layout",
+                                (
+                                    "mono"
+                                    if channels == 1
+                                    else "stereo"
+                                    if channels == 2
+                                    else f"{channels}c"
+                                ),
+                                "-i",
+                                "pipe:0",
+                            ],
+                            stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                        )
+                        if request_id != self.preview_request_id:
+                            raise RuntimeError("Narration was cancelled.")
+                        self.preview_process = player
+                        self.preview_audio_path = audio_path
+                        self.preview_paused = False
+                        self.preview_preparing = False
+                        if pending_pause:
+                            write_silence(pending_pause, channels, sample_rate)
+                            pending_pause = 0.0
+
+                    with wave.open(str(playable_path), "rb") as source:
+                        if (
+                            source.getnchannels() != channels
+                            or source.getsampwidth() != sample_width
+                            or source.getframerate() != sample_rate
+                        ):
+                            raise RuntimeError(
+                                "IVONA produced incompatible audio formats between speech chunks."
+                            )
+                        write_audio(source.readframes(source.getnframes()))
+                finally:
+                    output_path.unlink(missing_ok=True)
+                    if playable_path != output_path:
+                        playable_path.unlink(missing_ok=True)
+
+            verify_active()
+            if player and player.stdin:
+                player.stdin.close()
+            if player:
+                return_code = player.wait()
+                if return_code:
+                    player_error = (
+                        player.stderr.read().decode(errors="replace").strip()
+                        if player.stderr
+                        else ""
+                    )
+                    detail = f" {player_error}" if player_error else ""
+                    raise RuntimeError(
+                        f"FFplay could not finish narration playback "
+                        f"(exit code {return_code}).{detail}"
+                    )
+            playback_complete = True
+        finally:
+            producer_cancelled.set()
+            if player and player.poll() is None:
+                player.terminate()
+                try:
+                    player.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    player.kill()
+                    player.wait()
+            audio_path.unlink(missing_ok=True)
+            if self.preview_process is player:
+                self.preview_process = None
+                self.preview_audio_path = None
+                self.preview_paused = False
+            if request_id == self.preview_request_id:
+                self.preview_preparing = False
+                if playback_complete:
+                    self.preview_error = None
 
     def _cleanup_preview_process(self, process: subprocess.Popen[bytes], audio_path: Path) -> None:
         process.wait()
@@ -1342,10 +1849,13 @@ def main() -> None:
         background_color="#101114",
     )
     api.window = window
-    webview.start(
-        debug=os.environ.get("TEXT_READER_DEBUG") == "1",
-        icon=str(APP_ROOT / "assets" / "icon.svg"),
-    )
+    try:
+        webview.start(
+            debug=os.environ.get("TEXT_READER_DEBUG") == "1",
+            icon=str(APP_ROOT / "assets" / "icon.svg"),
+        )
+    finally:
+        api.close()
 
 
 if __name__ == "__main__":

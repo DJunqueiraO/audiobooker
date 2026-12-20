@@ -72,7 +72,7 @@ preview, and MP3 export.
 Choose **Open PDF** to extract text and discover the document's font families
 and sizes. In **Filters**, trim a configurable number of PDF points from the
 top or bottom of every page. Select styles to remove, or switch to **Keep only
-selected styles**. For large books, the editor displays up to 100 pages at a
+selected styles**. For large books, the editor displays up to 50 pages at a
 time. Use the up/down arrows beside Find, Replace, and Pause to move between
 sections. Page boundaries are marked with subtle dividers. Navigation keeps
 edits in every section; filters, Find/Replace, TXT saves, and narration operate
@@ -90,12 +90,15 @@ each cursor. Standard selection, copy, and paste behavior is retained.
 Choose IVONA Ricardo and adjust the speed and pitch before playing the text or
 exporting an MP3. Place the editor cursor where reading should begin, then click
 **Play text**. The button changes to **Pause** during playback and **Resume**
-while paused; during speech generation it offers **Cancel preparing**. Synthesis
-runs in the background so large selections do not block the interface, and
-generation failures are reported in the app. Play creates a WAV with the
-selected voice and starts FFplay; the button lights up while reading. It does
-not ask for an export location. MP3 export requires FFmpeg. Speed is set in
-SAPI; pitch is adjusted by FFmpeg.
+while paused; during speech generation it offers **Cancel preparing**. On
+Linux, the app keeps one Wine/SAPI voice engine ready and synthesizes
+sentence-sized chunks as they are needed. Playback starts as soon as the first
+chunk is ready instead of waiting for a complete WAV, including when reading
+long books. If you delete all text in the current PDF section, its pages are
+discarded and the next section is loaded; the remaining page count decreases
+accordingly. Generation failures are reported in the app. Play does not ask
+for an export location. MP3 export requires FFmpeg. Speed is set in SAPI; pitch
+is adjusted by FFmpeg.
 Pause markers such as `[PAUSE: 0.1]` insert silence of the requested duration
 in seconds.
 
