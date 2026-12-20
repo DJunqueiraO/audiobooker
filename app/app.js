@@ -17,14 +17,20 @@ const state = {
   totalPages: 0,
   documentLoaded: false,
   pagesPerSection: 50,
+  workspaceMode: "editor",
+  previewPage: null,
+  previewPageLoading: false,
+  previewPageRequestId: 0,
   editedSections: new Set(),
   hasEdits: false,
   cursors: [],
   previewPlaying: false,
   previewPaused: false,
   previewPreparing: false,
+  previewRequestId: 0,
   discardingSection: false,
   cursorOffset: 0,
+  capturedReadingOffset: null,
   voiceCheckId: 0,
 };
 let toastTimer;
@@ -234,6 +240,7 @@ function showSection(result) {
   state.sectionCount = result.sectionCount;
   state.totalPages = result.totalPages;
   state.pagesPerSection = result.pagesPerSection;
+  state.previewPage = result.previewPage || null;
   state.quickStyleIds = [];
   state.quickFilterSticky = false;
   renderStyledText(result.text, result.runs, result.pageBreaks, result.pageStart);
@@ -245,6 +252,73 @@ function showSection(result) {
   setSelection(0);
   updateWordCount();
   updateFontStatus();
+  renderTrimPreview();
+}
+
+function renderTrimPreview() {
+  const page = $("#trim-preview-page");
+  const textLayer = $("#trim-preview-text");
+  const preview = state.previewPage;
+  const pageNumber = $("#preview-page-number");
+  const pageCount = $("#preview-page-count");
+  const header = Math.max(0, Number($("#header-height").value) || 0);
+  const footer = Math.max(0, Number($("#footer-height").value) || 0);
+  pageNumber.max = String(state.totalPages);
+  pageCount.textContent = String(state.totalPages);
+  if (preview) pageNumber.value = String(preview.pageNumber);
+  else if (!state.totalPages) pageNumber.value = "1";
+  $("#preview-page-previous").disabled =
+    !preview || state.previewPageLoading || preview.pageNumber <= 1;
+  $("#preview-page-next").disabled =
+    !preview || state.previewPageLoading || preview.pageNumber >= state.totalPages;
+  pageNumber.disabled = !state.totalPages || state.previewPageLoading;
+  $("#trim-preview-caption").textContent = preview
+    ? `Page ${preview.pageNumber} · blue removes the top margin · red removes the bottom margin`
+    : "Open a PDF to preview the page trim lines.";
+  page.classList.toggle("has-preview", Boolean(preview));
+  textLayer.replaceChildren();
+  if (!preview) return;
+
+  const width = Number(preview.width) || 1;
+  const height = Number(preview.height) || 1;
+  page.style.aspectRatio = `${width} / ${height}`;
+  const scale = page.clientWidth / width;
+  if (!scale) return;
+  for (const char of preview.chars || []) {
+    const glyph = document.createElement("span");
+    glyph.textContent = char.text;
+    glyph.style.left = `${Number(char.x0) * scale}px`;
+    glyph.style.top = `${Number(char.top) * scale}px`;
+    glyph.style.fontSize = `${Math.max(1, Number(char.size) * scale)}px`;
+    if (char.bold) glyph.style.fontWeight = "700";
+    if (char.italic) glyph.style.fontStyle = "italic";
+    textLayer.append(glyph);
+  }
+  const headerGuide = $("#trim-guide-header");
+  const footerGuide = $("#trim-guide-footer");
+  headerGuide.style.top = `${Math.min(height, header) * scale}px`;
+  footerGuide.style.top = `${Math.max(0, height - footer) * scale}px`;
+  headerGuide.querySelector("span").textContent = `HEADER · ${header} pt`;
+  footerGuide.querySelector("span").textContent = `FOOTER · ${footer} pt`;
+}
+
+async function loadPreviewPage(pageNumber) {
+  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > state.totalPages) return;
+  const requestId = ++state.previewPageRequestId;
+  state.previewPageLoading = true;
+  renderTrimPreview();
+  try {
+    const result = await window.pywebview.api.get_page_preview(pageNumber);
+    if (requestId !== state.previewPageRequestId) return;
+    state.previewPage = result;
+  } catch (error) {
+    if (requestId === state.previewPageRequestId) notify(error.message || String(error), true);
+  } finally {
+    if (requestId === state.previewPageRequestId) {
+      state.previewPageLoading = false;
+      renderTrimPreview();
+    }
+  }
 }
 
 async function discardEmptySection() {
@@ -426,12 +500,45 @@ function updateStyleFilterButton(styleIds) {
     : styleIds.length > 1 ? `Filter ${styleIds.length} styles` : "Filter this style";
 }
 
+function setWorkspaceMode(mode) {
+  state.workspaceMode = mode;
+  const workspace = $("#workspace-layout");
+  workspace.classList.remove("hidden");
+  workspace.dataset.mode = mode;
+  $("#page-pronunciation").classList.remove("active");
+  $("#workspace-mode").classList.remove("hidden");
+  document.querySelectorAll("[data-workspace-mode]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.workspaceMode === mode));
+  });
+  document.querySelectorAll(".nav-item").forEach((button) => {
+    button.classList.toggle(
+      "active",
+      mode === "split" ? ["editor", "filters"].includes(button.dataset.page) : button.dataset.page === mode,
+    );
+  });
+  const titles = {
+    editor: ["YOUR WORKSPACE", "Text editor"],
+    split: ["YOUR WORKSPACE", "Editor & filters"],
+    filters: ["PDF PROCESSING", "Filters"],
+  };
+  $("#page-eyebrow").textContent = titles[mode][0];
+  $("#page-title").textContent = titles[mode][1];
+  renderTrimPreview();
+}
+
 function navigate(page) {
-  document.querySelectorAll(".page").forEach((item) => item.classList.toggle("active", item.id === `page-${page}`));
-  document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
-  const titles = { editor: ["YOUR WORKSPACE", "Text editor"], filters: ["PDF PROCESSING", "Filters"], pronunciation: ["VOICE SETTINGS", "Pronunciation"] };
-  $("#page-eyebrow").textContent = titles[page][0];
-  $("#page-title").textContent = titles[page][1];
+  if (page === "pronunciation") {
+    $("#workspace-layout").classList.add("hidden");
+    $("#workspace-mode").classList.add("hidden");
+    $("#page-pronunciation").classList.add("active");
+    document.querySelectorAll(".nav-item").forEach((item) => {
+      item.classList.toggle("active", item.dataset.page === "pronunciation");
+    });
+    $("#page-eyebrow").textContent = "VOICE SETTINGS";
+    $("#page-title").textContent = "Pronunciation";
+    return;
+  }
+  setWorkspaceMode(page);
 }
 
 function renderStyles() {
@@ -529,7 +636,6 @@ async function applyFilters(quickStyleIds = null) {
     state.hasEdits = false;
     showSection(result);
     updateFontStatus(quickStyleIds);
-    navigate("editor");
     notify("PDF filters applied.");
     return true;
   } catch (error) {
@@ -751,13 +857,14 @@ async function exportAudio() {
 
 async function togglePreview() {
   if (state.previewPreparing) {
+    const requestId = ++state.previewRequestId;
+    state.previewPreparing = false;
+    state.previewPlaying = false;
+    state.previewPaused = false;
+    updatePreviewButton();
     try {
       await window.pywebview.api.stop_preview();
-      state.previewPreparing = false;
-      state.previewPlaying = false;
-      state.previewPaused = false;
-      updatePreviewButton();
-      notify("Voice preparation cancelled.");
+      if (requestId === state.previewRequestId) notify("Voice preparation cancelled.");
     } catch (error) {
       notify(error.message || String(error), true);
     }
@@ -783,15 +890,20 @@ async function togglePreview() {
     }
     return;
   }
+  const requestId = ++state.previewRequestId;
   state.previewPreparing = true;
   updatePreviewButton();
   const selection = window.getSelection();
-  const readingOffset = selection?.rangeCount && editor.contains(selection.anchorNode)
-    ? selectionOffsets().start
-    : state.cursorOffset;
+  const readingOffset = Number.isInteger(state.capturedReadingOffset)
+    ? state.capturedReadingOffset
+    : selection?.rangeCount && editor.contains(selection.anchorNode)
+      ? selectionOffsets().start
+      : 0;
+  state.capturedReadingOffset = null;
   let previewRequested = false;
   try {
     await syncCurrentSection();
+    if (requestId !== state.previewRequestId) return;
     let text;
     if (state.totalPages) {
       const codePointOffset = Array.from(editorText().slice(0, readingOffset)).length;
@@ -802,23 +914,41 @@ async function togglePreview() {
     } else {
       text = editorText().slice(readingOffset);
     }
+    if (requestId !== state.previewRequestId) return;
     if (!text.trim()) return notify("There is no text after the cursor to read.", true);
     const settings = narrationSettings(text);
     const result = await window.pywebview.api.preview_audio(settings.text, settings.voice, settings.rate, settings.pitch);
+    if (requestId !== state.previewRequestId) return;
     if (!result.started) throw new Error("IVONA preview could not be started.");
     previewRequested = true;
     state.previewPlaying = false;
     state.previewPreparing = true;
     state.previewPaused = false;
     updatePreviewButton();
-    notify("Preparing IVONA audio. Large text selections can take a while to synthesize.");
+    notify("Preparing IVONA audio.");
   } catch (error) {
-    notify(error.message || String(error), true);
+    if (requestId === state.previewRequestId) notify(error.message || String(error), true);
   } finally {
-    if (!previewRequested) {
+    if (requestId === state.previewRequestId && !previewRequested) {
       state.previewPreparing = false;
       updatePreviewButton();
     }
+  }
+}
+
+async function stopPreview() {
+  const requestId = ++state.previewRequestId;
+  state.previewPreparing = false;
+  state.previewPlaying = false;
+  state.previewPaused = false;
+  updatePreviewButton();
+  try {
+    await window.pywebview.api.stop_preview();
+    if (requestId === state.previewRequestId) {
+      notify("Reading stopped. Place the cursor and press Play to start again.");
+    }
+  } catch (error) {
+    notify(error.message || String(error), true);
   }
 }
 
@@ -942,7 +1072,9 @@ function showVoiceError(message) {
 
 function updatePreviewButton() {
   const button = $("#play-audio");
+  const stopButton = $("#stop-audio");
   button.disabled = false;
+  stopButton.disabled = !(state.previewPreparing || state.previewPlaying || state.previewPaused);
   button.classList.toggle("is-playing", state.previewPlaying && !state.previewPaused);
   button.classList.toggle("is-paused", state.previewPaused);
   button.innerHTML = state.previewPreparing
@@ -1013,6 +1145,9 @@ function moveCursors(key) {
 }
 
 document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.page)));
+document.querySelectorAll("[data-workspace-mode]").forEach((button) => {
+  button.addEventListener("click", () => setWorkspaceMode(button.dataset.workspaceMode));
+});
 document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.back)));
 $("#open-pdf").addEventListener("click", openPdf);
 $("#filters-open-pdf").addEventListener("click", openPdf);
@@ -1052,6 +1187,30 @@ $("#style-list").addEventListener("change", (event) => {
 $("#export-text").addEventListener("click", () => saveText("filtered-text.txt", true));
 $("#export-audio").addEventListener("click", exportAudio);
 $("#play-audio").addEventListener("click", togglePreview);
+$("#stop-audio").addEventListener("click", stopPreview);
+$("#play-audio").addEventListener("mousedown", () => {
+  const selection = window.getSelection();
+  state.capturedReadingOffset = selection?.rangeCount && editor.contains(selection.anchorNode)
+    ? selectionOffsets().start
+    : null;
+});
+$("#header-height").addEventListener("input", renderTrimPreview);
+$("#footer-height").addEventListener("input", renderTrimPreview);
+$("#preview-page-previous").addEventListener("click", () => {
+  if (state.previewPage) loadPreviewPage(state.previewPage.pageNumber - 1);
+});
+$("#preview-page-next").addEventListener("click", () => {
+  if (state.previewPage) loadPreviewPage(state.previewPage.pageNumber + 1);
+});
+$("#preview-page-number").addEventListener("change", (event) => {
+  const pageNumber = Number(event.target.value);
+  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > state.totalPages) {
+    event.target.value = state.previewPage ? String(state.previewPage.pageNumber) : "1";
+    return;
+  }
+  loadPreviewPage(pageNumber);
+});
+window.addEventListener("resize", renderTrimPreview);
 document.addEventListener("selectionchange", updateReadingCursor);
 editor.addEventListener("click", updateReadingCursor);
 editor.addEventListener("keyup", updateReadingCursor);

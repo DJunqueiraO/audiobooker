@@ -84,13 +84,19 @@ Use the editor's Find and Replace controls for literal searches, or enable
 PDF, including sections not currently visible in the editor. Press `Alt` and
 click in the editor to add a cursor; typing and backspace/delete operate at
 each cursor. Standard selection, copy, and paste behavior is retained.
+Use **Editor**, **Split**, and **Filters** in the top bar to show either pane
+alone or both side by side. The filter pane previews a PDF page with blue header
+and red footer trim guides that update as the margin values change. Use the
+page arrows or page-number field to inspect any page in the loaded PDF.
 
 ## Narration and exports
 
 Choose IVONA Ricardo and adjust the speed and pitch before playing the text or
 exporting an MP3. Place the editor cursor where reading should begin, then click
 **Play text**. The button changes to **Pause** during playback and **Resume**
-while paused; during speech generation it offers **Cancel preparing**. On
+while paused; **Stop** ends playback so you can choose another starting point.
+If there is no caret or selection in the editor, playback begins at the start
+of the text. During speech generation Play offers **Cancel preparing**. On
 Linux, the app keeps one Wine/SAPI voice engine ready and synthesizes
 sentence-sized chunks as they are needed. Playback starts as soon as the first
 chunk is ready instead of waiting for a complete WAV, including when reading

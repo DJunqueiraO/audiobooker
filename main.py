@@ -407,9 +407,12 @@ def extract_pdf(path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                         "top": float(char.get("top", 0)),
                         "bottom": float(char.get("bottom", 0)),
                         "x0": float(char.get("x0", 0)),
+                        "x1": float(char.get("x1", char.get("x0", 0))),
                     }
                 )
-            pages.append({"height": float(page.height), "chars": chars})
+            pages.append(
+                {"width": float(page.width), "height": float(page.height), "chars": chars}
+            )
     style_list = [
         {"id": f"{font}|{size:g}", "font": font, "size": size, "count": count}
         for (font, size), count in sorted(styles.items(), key=lambda item: (-item[0][1], item[0][0]))
@@ -1010,9 +1013,26 @@ class DesktopApi:
             )
         return {
             **document,
+            "previewPage": self._page_preview(start_page),
             "sectionIndex": section_index,
             "sectionCount": (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION,
         }
+
+    def _page_preview(self, page_index: int) -> dict[str, Any]:
+        page = self.pages[page_index]
+        return {
+            "pageNumber": page_index + 1,
+            "width": page["width"],
+            "height": page["height"],
+            "chars": page["chars"],
+        }
+
+    def get_page_preview(self, page_number: int) -> dict[str, Any]:
+        if not isinstance(page_number, int) or isinstance(page_number, bool):
+            raise ValueError("PDF page number must be an integer.")
+        if page_number < 1 or page_number > len(self.pages):
+            raise ValueError("The requested page is outside the PDF.")
+        return self._page_preview(page_number - 1)
 
     def update_section(
         self,

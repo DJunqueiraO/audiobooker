@@ -38,6 +38,11 @@
       <header class="topbar">
         <div><div class="eyebrow" id="page-eyebrow">YOUR WORKSPACE</div><h1 id="page-title">Text editor</h1></div>
         <div class="top-actions">
+          <div class="workspace-mode" id="workspace-mode" role="group" aria-label="Workspace layout">
+            <button type="button" data-workspace-mode="editor" aria-pressed="true" title="Show editor only">Editor</button>
+            <button type="button" data-workspace-mode="split" aria-pressed="false" title="Show editor and filters side by side">Split</button>
+            <button type="button" data-workspace-mode="filters" aria-pressed="false" title="Show filters only">Filters</button>
+          </div>
           <button class="button button-quiet" id="open-pdf"><span>＋</span> Open PDF</button>
           <button class="icon-button settings-button" id="open-settings" title="Settings" aria-label="Settings">
             <svg viewBox="0 0 64 64" aria-hidden="true"><path d="m57.6 28.5-5.3-.9a21 21 0 0 0-1.9-4.6l3.4-4.2a2.6 2.6 0 0 0-.2-3.7l-3.3-3.3a2.6 2.6 0 0 0-3.7-.2l-4.2 3.4a21 21 0 0 0-4.6-1.9l-.9-5.3A2.9 2.9 0 0 0 34 5.4h-4.7a2.9 2.9 0 0 0-2.9 2.4l-.9 5.3a21 21 0 0 0-4.6 1.9l-4.2-3.4a2.6 2.6 0 0 0-3.7.2l-3.3 3.3a2.6 2.6 0 0 0-.2 3.7l3.4 4.2a21 21 0 0 0-1.9 4.6l-5.3.9a2.9 2.9 0 0 0-2.4 2.9v4.7a2.9 2.9 0 0 0 2.4 2.9l5.3.9a21 21 0 0 0 1.9 4.6l-3.4 4.2a2.6 2.6 0 0 0 .2 3.7l3.3 3.3a2.6 2.6 0 0 0 3.7.2l4.2-3.4a21 21 0 0 0 4.6 1.9l.9 5.3a2.9 2.9 0 0 0 2.9 2.4H34a2.9 2.9 0 0 0 2.9-2.4l.9-5.3a21 21 0 0 0 4.6-1.9l4.2 3.4a2.6 2.6 0 0 0 3.7-.2l3.3-3.3a2.6 2.6 0 0 0 .2-3.7l-3.4-4.2a21 21 0 0 0 1.9-4.6l5.3-.9a2.9 2.9 0 0 0 2.4-2.9v-4.7a2.9 2.9 0 0 0-2.4-2.9ZM32 44a12 12 0 1 1 0-24 12 12 0 0 1 0 24Zm0-6a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z"/></svg>
@@ -45,7 +50,8 @@
         </div>
       </header>
 
-      <section class="page active" id="page-editor">
+      <div class="workspace-layout" id="workspace-layout" data-mode="editor">
+      <section class="page workspace-pane" id="page-editor">
         <div class="editor-toolbar">
           <div class="file-label"><span class="file-icon" id="file-icon">PDF</span><span id="file-name">Untitled document</span><span class="saved-dot"></span></div>
           <div class="toolbar-actions">
@@ -79,12 +85,13 @@
           <div class="export-actions">
             <button class="button button-muted" id="export-text">↓ &nbsp;Save as TXT</button>
             <button class="button button-muted" id="play-audio" title="Read the text aloud with IVONA Ricardo"><span>▶</span> Play text</button>
+            <button class="button button-muted button-stop" id="stop-audio" title="Stop reading" aria-label="Stop reading" disabled><span>■</span> Stop</button>
             <button class="button button-primary" id="export-audio"><span>↓</span> Export MP3</button>
           </div>
         </div>
       </section>
 
-      <section class="page" id="page-filters">
+      <section class="page workspace-pane" id="page-filters">
         <div class="section-intro">
           <div><div class="eyebrow">PDF PROCESSING</div><h2>Clean up your text</h2><p>Remove page furniture and choose which text styles remain in the editor.</p></div>
           <button class="button button-muted" id="filters-open-pdf">Open a PDF</button>
@@ -94,6 +101,22 @@
           <div class="boundary-grid">
             <label class="field-label">Trim header <span>from page top</span><div class="number-field"><input type="number" id="header-height" min="0" step="1" value="0"><span>pt</span></div></label>
             <label class="field-label">Trim footer <span>from page bottom</span><div class="number-field"><input type="number" id="footer-height" min="0" step="1" value="0"><span>pt</span></div></label>
+          </div>
+          <div class="trim-preview">
+            <div class="trim-preview-caption" id="trim-preview-caption">Open a PDF to preview the page trim lines.</div>
+            <div class="trim-preview-controls" aria-label="PDF preview page navigation">
+              <button class="button button-muted button-small" id="preview-page-previous" type="button" aria-label="Previous PDF page" title="Previous page">←</button>
+              <label for="preview-page-number">Page</label>
+              <input id="preview-page-number" type="number" min="1" step="1" value="1" aria-label="PDF preview page number">
+              <span>of <span id="preview-page-count">0</span></span>
+              <button class="button button-muted button-small" id="preview-page-next" type="button" aria-label="Next PDF page" title="Next page">→</button>
+            </div>
+            <div class="trim-preview-page" id="trim-preview-page" aria-label="PDF page trim preview">
+              <div class="trim-preview-text" id="trim-preview-text"></div>
+              <div class="trim-guide trim-guide-header" id="trim-guide-header"><span>HEADER TRIM</span></div>
+              <div class="trim-guide trim-guide-footer" id="trim-guide-footer"><span>FOOTER TRIM</span></div>
+            </div>
+            <div class="trim-preview-legend"><span class="header-legend">Header cut</span><span class="footer-legend">Footer cut</span></div>
           </div>
         </div>
         <div class="settings-card styles-card">
@@ -105,6 +128,7 @@
         </div>
         <div class="page-actions"><button class="button button-muted" data-back="editor">Cancel</button><button class="button button-primary" id="apply-filters">Apply filters <span>→</span></button></div>
       </section>
+      </div>
 
       <section class="page" id="page-pronunciation">
         <div class="section-intro">
