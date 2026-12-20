@@ -566,15 +566,17 @@ function updateFontStatus(buttonStyleIds = null) {
   updateStyleFilterButton(filterButtonStyles);
 }
 
-function updateStyleFilterButton(styleIds) {
+function updateStyleFilterButton(styleIds = []) {
   const button = $("#filter-current-style");
-  state.currentButtonStyleIds = [...styleIds];
-  const allEnabled = styleIds.length > 0 && styleIds.every((id) => state.selectedStyles.has(id));
-  button.disabled = !styleIds.length || !state.styles.length;
+  // A missing/empty style selection is valid: trim filters do not depend on fonts.
+  const ids = Array.isArray(styleIds) ? styleIds : [];
+  state.currentButtonStyleIds = [...ids];
+  const allEnabled = ids.length > 0 && ids.every((id) => state.selectedStyles.has(id));
+  button.disabled = !ids.length || !state.styles.length;
   button.setAttribute("aria-pressed", String(allEnabled));
   button.textContent = allEnabled
     ? "Style filtered"
-    : styleIds.length > 1 ? `Filter ${styleIds.length} styles` : "Filter this style";
+    : ids.length > 1 ? `Filter ${ids.length} styles` : "Filter this style";
 }
 
 function setWorkspaceMode(mode) {
@@ -854,7 +856,6 @@ async function openPdf() {
     $("#file-icon").classList.remove("text-file");
     renderStyles();
     notify(`Loaded ${result.name}`);
-    navigate("editor");
     scheduleSessionPersist();
   } catch (error) {
     notify(error.message || String(error), true);

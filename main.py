@@ -1388,8 +1388,8 @@ class DesktopApi:
                 source_start = original_start + overlap_start - edited_start
                 source_end = source_start + overlap_end - overlap_start
                 for original_run in original_runs:
-                    if original_run.get("id") != run.get("id"):
-                        continue
+                    # Text may have been edited/reformatted, so matching geometry by
+                    # identical font IDs is too strict. Match the surviving text span.
                     if not all(key in original_run for key in ("top", "bottom", "pageHeight")):
                         continue
                     original_overlap = min(source_end, int(original_run["end"])) - max(
