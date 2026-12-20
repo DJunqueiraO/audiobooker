@@ -30,6 +30,7 @@ const state = {
   continueWhereLeftOff: true,
   restoringSession: false,
   preferredVoice: "",
+  videoThumbnail: null,
   readingMap: null,
   readingCaretSection: null,
   editorRevision: 0,
@@ -579,6 +580,30 @@ function updateStyleFilterButton(styleIds = []) {
     : ids.length > 1 ? `Filter ${ids.length} styles` : "Filter this style";
 }
 
+function updateWorkspaceThumbnail() {
+  const image = $("#workspace-thumbnail");
+  const title = $("#workspace-title-text");
+  const button = $("#workspace-thumbnail-button");
+  const showThumbnail = Boolean(state.videoThumbnail) && state.activePage !== "pronunciation";
+  image.classList.toggle("hidden", !showThumbnail);
+  if (title) title.classList.toggle("hidden", showThumbnail);
+  image.src = showThumbnail ? state.videoThumbnail : "";
+  button.title = showThumbnail ? "Click to choose a different video thumbnail" : "Choose a video thumbnail";
+}
+
+async function chooseVideoThumbnail() {
+  try {
+    const result = await window.pywebview.api.choose_video_thumbnail();
+    if (result.cancelled) return false;
+    state.videoThumbnail = result.thumbnail;
+    updateWorkspaceThumbnail();
+    return true;
+  } catch (error) {
+    notify(error.message || String(error), true);
+    return false;
+  }
+}
+
 function setWorkspaceMode(mode) {
   state.workspaceMode = mode;
   state.activePage = mode;
@@ -601,8 +626,11 @@ function setWorkspaceMode(mode) {
     split: ["YOUR WORKSPACE", "Editor & filters"],
     filters: ["PDF PROCESSING", "Filters"],
   };
-  $("#page-eyebrow").textContent = titles[mode][0];
-  $("#page-title").textContent = titles[mode][1];
+  const eyebrow = $("#page-eyebrow");
+  const pageTitle = $("#page-title");
+  if (eyebrow) eyebrow.textContent = titles[mode][0];
+  if (pageTitle) pageTitle.textContent = titles[mode][1];
+  updateWorkspaceThumbnail();
   renderTrimPreview();
 }
 
@@ -615,8 +643,11 @@ function navigate(page) {
     document.querySelectorAll(".nav-item").forEach((item) => {
       item.classList.toggle("active", item.dataset.page === "pronunciation");
     });
-    $("#page-eyebrow").textContent = "VOICE SETTINGS";
-    $("#page-title").textContent = "Pronunciation";
+    const eyebrow = $("#page-eyebrow");
+    const pageTitle = $("#page-title");
+    if (eyebrow) eyebrow.textContent = "VOICE SETTINGS";
+    if (pageTitle) pageTitle.textContent = "Pronunciation";
+    updateWorkspaceThumbnail();
     return;
   }
   setWorkspaceMode(page);
@@ -1201,8 +1232,7 @@ function narrationSettings(sourceText) {
   };
 }
 
-function updateAudioExportButton(progress, stage) {
-  const button = $("#export-audio");
+function updateAudioExportButton(button, progress, stage, verb) {
   const label = $(".export-button-label", button);
   const percent = Math.max(0, Math.min(100, Math.floor(progress)));
   button.classList.add("is-exporting");
@@ -1212,11 +1242,10 @@ function updateAudioExportButton(progress, stage) {
   button.setAttribute("aria-label", `${stage}: ${percent}%`);
   button.title = stage;
   $(".export-progress-fill", button).style.width = `${percent}%`;
-  label.textContent = `Exporting... ${percent}%`;
+  label.textContent = `${verb}... ${percent}%`;
 }
 
-function resetAudioExportButton() {
-  const button = $("#export-audio");
+function resetAudioExportButton(button) {
   button.classList.remove("is-exporting");
   button.disabled = false;
   button.setAttribute("aria-busy", "false");
@@ -1224,23 +1253,32 @@ function resetAudioExportButton() {
   button.removeAttribute("aria-label");
   button.removeAttribute("title");
   $(".export-progress-fill", button).style.width = "0%";
-  $(".export-button-label", button).innerHTML = "<span>↓</span> Export MP3";
+  $(".export-button-label", button).innerHTML = button.id === "export-video"
+    ? "<span>▣</span> Export MP4"
+    : "<span>↓</span> Export MP3";
 }
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-async function exportAudio() {
-  const button = $("#export-audio");
+async function exportMedia(mediaType) {
+  const isVideo = mediaType === "mp4";
+  const button = $(isVideo ? "#export-video" : "#export-audio");
+  const verb = isVideo ? "Exporting MP4" : "Exporting MP3";
   if (button.disabled) return;
-  updateAudioExportButton(0, "Preparing export");
+  updateAudioExportButton(button, 0, "Preparing export", verb);
   try {
+    if (isVideo && !state.videoThumbnail) {
+      if (!await chooseVideoThumbnail()) return;
+    }
     await syncCurrentSection();
     const text = state.totalPages
       ? (await window.pywebview.api.get_document_text()).text
       : editorText();
-    if (!text.trim()) return notify("Add or load text before exporting audio.", true);
+    if (!text.trim()) return notify(`Add or load text before exporting ${isVideo ? "video" : "audio"}.`, true);
     const settings = narrationSettings(text);
-    const started = await window.pywebview.api.start_audio_export(
+    const started = await window.pywebview.api[
+      isVideo ? "start_video_export" : "start_audio_export"
+    ](
       settings.text,
       settings.voice,
       settings.rate,
@@ -1250,18 +1288,21 @@ async function exportAudio() {
     let status;
     do {
       status = await window.pywebview.api.get_audio_export_progress(started.token);
-      updateAudioExportButton(status.progress, status.stage);
+      updateAudioExportButton(button, status.progress, status.stage, verb);
       if (!status.done) await delay(200);
     } while (!status.done);
     if (status.error) throw new Error(status.error);
-    notify(`MP3 saved to ${status.path}`);
+    notify(`${isVideo ? "MP4 video" : "MP3 audio"} saved to ${status.path}`);
     await delay(500);
   } catch (error) {
     notify(error.message || String(error), true);
   } finally {
-    resetAudioExportButton();
+    resetAudioExportButton(button);
   }
 }
+
+const exportAudio = () => exportMedia("mp3");
+const exportVideo = () => exportMedia("mp4");
 
 function clearReadingCaret() {
   $("#reading-caret").classList.add("hidden");
@@ -1834,6 +1875,8 @@ $("#style-list").addEventListener("change", (event) => {
 });
 $("#export-text").addEventListener("click", () => saveText("filtered-text.txt", true));
 $("#export-audio").addEventListener("click", exportAudio);
+$("#export-video").addEventListener("click", exportVideo);
+$("#workspace-thumbnail-button").addEventListener("click", chooseVideoThumbnail);
 $("#play-audio").addEventListener("click", togglePreview);
 $("#stop-audio").addEventListener("click", stopPreview);
 $("#play-audio").addEventListener("mousedown", () => {
@@ -2162,6 +2205,11 @@ window.addEventListener("pywebviewready", async () => {
 
   try {
     const result = await window.pywebview.api.initialize();
+    state.videoThumbnail = result.videoThumbnail || null;
+    updateWorkspaceThumbnail();
+    if (result.videoThumbnailError) {
+      notify(`Could not load the saved video thumbnail: ${result.videoThumbnailError}`, true);
+    }
     applyTheme(result.theme);
     state.continueWhereLeftOff = result.continueWhereLeftOff !== false;
     $("#continue-where-left-off").checked = state.continueWhereLeftOff;

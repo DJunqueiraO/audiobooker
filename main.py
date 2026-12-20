@@ -1,10 +1,11 @@
-"""Desktop PDF text reader built with Python and a native webview."""
+"""AudioBooker desktop PDF editor and narration app built with Python and pywebview."""
 
 from __future__ import annotations
 
-import json
+import base64
 import copy
 import difflib
+import json
 import os
 import re
 import select
@@ -112,6 +113,27 @@ def _write_app_settings(**updates: Any) -> None:
 def _replace_app_settings(settings: dict[str, Any]) -> None:
     with _APP_SETTINGS_LOCK:
         _write_json_file(WINE_SETTINGS_PATH, settings)
+
+
+def _video_thumbnail_data_uri(path_value: str | None) -> str | None:
+    if not path_value:
+        return None
+    path = Path(path_value).expanduser()
+    if not path.is_file():
+        return None
+    mime_type = {
+        ".bmp": "image/bmp",
+        ".jpeg": "image/jpeg",
+        ".jpg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }.get(path.suffix.casefold())
+    if not mime_type:
+        raise ValueError("Choose a PNG, JPEG, WebP, or BMP thumbnail image.")
+    if path.stat().st_size > 25 * 1024 * 1024:
+        raise ValueError("Thumbnail images must be 25 MB or smaller.")
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime_type};base64,{encoded}"
 
 
 def _write_json_file(path: Path, data: Any) -> None:
@@ -929,6 +951,96 @@ def _build_audio(
             temporary_output.unlink(missing_ok=True)
 
 
+def _build_video(
+    text: str,
+    voice_id: str,
+    rate: int,
+    pitch: float,
+    thumbnail_path: Path,
+    output_path: Path,
+    progress: Callable[[float, str], None] | None = None,
+) -> None:
+    if not thumbnail_path.is_file():
+        raise FileNotFoundError(f"The selected video thumbnail was not found: {thumbnail_path}")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg is required to export MP4 video. Install FFmpeg and try again.")
+
+    with tempfile.TemporaryDirectory(prefix="text-reader-video-") as temp_dir:
+        audio_path = Path(temp_dir) / "narration.wav"
+        _build_wav(text, voice_id, rate, audio_path, pitch, progress)
+        with wave.open(str(audio_path), "rb") as audio:
+            duration = audio.getnframes() / audio.getframerate()
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{output_path.stem}-",
+            suffix=".mp4",
+            dir=output_path.parent,
+        )
+        os.close(descriptor)
+        temporary_output = Path(temporary_name)
+        try:
+            process = subprocess.Popen(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-loglevel", "error",
+                    "-loop", "1",
+                    "-framerate", "30",
+                    "-i", str(thumbnail_path),
+                    "-i", str(audio_path),
+                    "-map", "0:v:0",
+                    "-map", "1:a:0",
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-c:v", "libx264",
+                    "-tune", "stillimage",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-shortest",
+                    "-movflags", "+faststart",
+                    "-progress", "pipe:1",
+                    "-nostats",
+                    str(temporary_output),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if not process.stdout:
+                process.kill()
+                process.wait()
+                raise RuntimeError("Could not read MP4 encoder progress.")
+            last_progress = 90.0
+            for line in process.stdout:
+                key, separator, value = line.strip().partition("=")
+                if not separator or key not in {"out_time_us", "out_time_ms"}:
+                    continue
+                try:
+                    elapsed = int(value) / 1_000_000
+                except ValueError:
+                    continue
+                current_progress = min(99.5, 90 + 9.5 * elapsed / max(duration, 0.001))
+                if current_progress > last_progress:
+                    last_progress = current_progress
+                    if progress:
+                        progress(current_progress, "Encoding MP4 video")
+            error_output = process.stderr.read() if process.stderr else ""
+            return_code = process.wait()
+            if return_code:
+                raise RuntimeError(error_output.strip() or "FFmpeg could not create the MP4 file.")
+            if not temporary_output.is_file() or temporary_output.stat().st_size == 0:
+                raise RuntimeError("FFmpeg completed without creating a valid MP4 file.")
+            os.replace(temporary_output, output_path)
+            if progress:
+                progress(100, "Export complete")
+        finally:
+            temporary_output.unlink(missing_ok=True)
+
+
 class DesktopApi:
     def __init__(self) -> None:
         self.window: webview.Window | None = None
@@ -972,6 +1084,15 @@ class DesktopApi:
     def initialize(self) -> dict[str, Any]:
         settings = _read_app_settings()
         try:
+            video_thumbnail = _video_thumbnail_data_uri(
+                settings.get("videoThumbnailPath")
+            )
+        except (OSError, TypeError, ValueError) as error:
+            video_thumbnail = None
+            video_thumbnail_error = str(error)
+        else:
+            video_thumbnail_error = None
+        try:
             pronunciations = _read_pronunciations()
         except (OSError, json.JSONDecodeError, ValueError) as error:
             pronunciations = []
@@ -989,6 +1110,8 @@ class DesktopApi:
         return {
             "pronunciations": pronunciations,
             "pronunciationError": pronunciation_error,
+            "videoThumbnail": video_thumbnail,
+            "videoThumbnailError": video_thumbnail_error,
             "isLinux": sys.platform.startswith("linux"),
             "theme": settings.get("theme", "dark"),
             "winePrefix": str(_ivona_wine_prefix()) if sys.platform.startswith("linux") else "",
@@ -2102,6 +2225,110 @@ class DesktopApi:
         _build_audio(text, voice_id, int(rate), float(pitch), destination)
         return {"cancelled": False, "path": str(destination)}
 
+    def choose_video_thumbnail(self) -> dict[str, Any]:
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        path = _dialog_path(self.window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            allow_multiple=False,
+            file_types=(
+                "Image files (*.png;*.jpg;*.jpeg;*.webp;*.bmp)",
+            ),
+        ))
+        if not path:
+            return {"cancelled": True}
+        thumbnail = _video_thumbnail_data_uri(str(path))
+        if not thumbnail:
+            raise FileNotFoundError(f"The selected thumbnail was not found: {path}")
+        _write_app_settings(videoThumbnailPath=str(path.resolve()))
+        return {"cancelled": False, "thumbnail": thumbnail}
+
+    def get_video_thumbnail(self) -> dict[str, str | None]:
+        settings = _read_app_settings()
+        return {
+            "thumbnail": _video_thumbnail_data_uri(settings.get("videoThumbnailPath")),
+        }
+
+    def start_video_export(
+        self,
+        text: str,
+        voice_id: str,
+        rate: int,
+        pitch: float,
+        suggested_name: str = "narration.mp4",
+    ) -> dict[str, Any]:
+        if voice_id != IVONA_VOICE_ID:
+            raise ValueError("This application is configured to use IVONA Ricardo only.")
+        if not text.strip():
+            raise ValueError("Add or load text before exporting video.")
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        settings = _read_app_settings()
+        thumbnail_value = settings.get("videoThumbnailPath")
+        thumbnail = Path(str(thumbnail_value)).expanduser() if thumbnail_value else None
+        if not thumbnail or not thumbnail.is_file():
+            raise ValueError("Choose a video thumbnail before exporting MP4.")
+
+        with self.audio_export_lock:
+            if self.audio_export_token:
+                status = self.audio_export_status.get(self.audio_export_token, {})
+                if not status.get("done"):
+                    raise RuntimeError("An audio or video export is already in progress.")
+            self.audio_export_status = {
+                key: value
+                for key, value in self.audio_export_status.items()
+                if not value.get("done")
+            }
+            token = uuid.uuid4().hex
+            self.audio_export_token = token
+            self.audio_export_status[token] = {
+                "progress": 0.0,
+                "stage": "Choose a destination",
+                "done": False,
+                "error": None,
+                "path": None,
+            }
+
+        try:
+            path = _dialog_path(self.window.create_file_dialog(
+                webview.FileDialog.SAVE,
+                save_filename=Path(suggested_name).with_suffix(".mp4").name,
+                file_types=("MP4 video files (*.mp4)",),
+            ))
+        except Exception:
+            with self.audio_export_lock:
+                self.audio_export_status.pop(token, None)
+                if self.audio_export_token == token:
+                    self.audio_export_token = None
+            raise
+        if not path:
+            with self.audio_export_lock:
+                self.audio_export_status[token].update(done=True, stage="Export cancelled")
+                if self.audio_export_token == token:
+                    self.audio_export_token = None
+            return {"cancelled": True}
+
+        destination = Path(path).with_suffix(".mp4")
+        with self.audio_export_lock:
+            self.audio_export_status[token].update(
+                stage="Starting export",
+                path=str(destination),
+            )
+        worker = threading.Thread(
+            target=self._run_video_export,
+            args=(token, text, voice_id, int(rate), float(pitch), thumbnail, destination),
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError as error:
+            with self.audio_export_lock:
+                self.audio_export_status[token].update(done=True, error=str(error))
+                if self.audio_export_token == token:
+                    self.audio_export_token = None
+            raise
+        return {"cancelled": False, "token": token}
+
     def start_audio_export(
         self,
         text: str,
@@ -2194,6 +2421,35 @@ class DesktopApi:
         pitch: float,
         destination: Path,
     ) -> None:
+        self._run_media_export(
+            token, text, voice_id, rate, pitch, destination, "mp3"
+        )
+
+    def _run_video_export(
+        self,
+        token: str,
+        text: str,
+        voice_id: str,
+        rate: int,
+        pitch: float,
+        thumbnail: Path,
+        destination: Path,
+    ) -> None:
+        self._run_media_export(
+            token, text, voice_id, rate, pitch, destination, "mp4", thumbnail
+        )
+
+    def _run_media_export(
+        self,
+        token: str,
+        text: str,
+        voice_id: str,
+        rate: int,
+        pitch: float,
+        destination: Path,
+        media_format: str,
+        thumbnail: Path | None = None,
+    ) -> None:
         def update_progress(progress: float, stage: str) -> None:
             with self.audio_export_lock:
                 status = self.audio_export_status.get(token)
@@ -2204,7 +2460,14 @@ class DesktopApi:
                     status["stage"] = stage
 
         try:
-            _build_audio(text, voice_id, rate, pitch, destination, update_progress)
+            if media_format == "mp4":
+                if thumbnail is None:
+                    raise ValueError("Choose a video thumbnail before exporting MP4.")
+                _build_video(
+                    text, voice_id, rate, pitch, thumbnail, destination, update_progress
+                )
+            else:
+                _build_audio(text, voice_id, rate, pitch, destination, update_progress)
         except Exception as error:
             with self.audio_export_lock:
                 status = self.audio_export_status[token]
@@ -2222,7 +2485,7 @@ class DesktopApi:
         with self.audio_export_lock:
             status = self.audio_export_status.get(token)
             if status is None:
-                raise ValueError("The MP3 export job could not be found.")
+                raise ValueError("The media export job could not be found.")
             return dict(status)
 
     def preview_audio(self, text: str, voice_id: str, rate: int, pitch: float) -> dict[str, bool]:
@@ -2854,7 +3117,7 @@ def _normalize_pronunciations(items: Any) -> list[dict[str, Any]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Text Reader")
+    parser = argparse.ArgumentParser(description="AudioBooker")
     parser.add_argument(
         "--setup-ivona-wine",
         action="store_true",
@@ -2880,8 +3143,9 @@ def main() -> None:
 
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
     api = DesktopApi()
+    icon_name = "icon.ico" if sys.platform == "win32" else "icon.svg"
     window = webview.create_window(
-        "Text Reader",
+        "AudioBooker",
         str(WEB_ROOT / "index.html"),
         js_api=api,
         min_size=(960, 680),
@@ -2893,7 +3157,7 @@ def main() -> None:
     try:
         webview.start(
             debug=os.environ.get("TEXT_READER_DEBUG") == "1",
-            icon=str(APP_ROOT / "assets" / "icon.svg"),
+            icon=str(APP_ROOT / "assets" / icon_name),
         )
     finally:
         api.close()

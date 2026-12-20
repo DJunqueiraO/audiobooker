@@ -3,24 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Text Reader</title>
+  <title>AudioBooker</title>
+  <link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#" aria-label="Text Reader home">
-        <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
-          <g stroke="#2563EB" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M26 11 21 15h-4v6h4l5 4V11Z" fill="#DBEAFE"/>
-            <path d="M31 14.5c1.8 2 1.8 5 0 7M35.5 11.5c3.5 3.5 3.5 9.5 0 13"/>
-          </g>
-          <g stroke="#1E293B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="14" y="30" width="36" height="26" rx="4" fill="#F8FAFC"/>
-            <path d="M21 38h22M21 44h22M21 50h13"/>
-          </g>
-        </svg>
-        <span>text<span class="brand-light">reader</span><small>PDF voice studio</small></span>
+      <a class="brand" href="#" aria-label="AudioBooker home">
+        <img class="brand-mark" src="../assets/icon.svg" alt="">
+        <span>AudioBooker<small>PDF audiobook studio</small></span>
       </a>
       <div class="nav-label">WORKSPACE</div>
       <nav>
@@ -36,7 +28,10 @@
 
     <main class="main">
       <header class="topbar">
-        <div><div class="eyebrow" id="page-eyebrow">YOUR WORKSPACE</div><h1 id="page-title">Text editor</h1></div>
+        <button class="workspace-title-button" id="workspace-thumbnail-button" type="button" title="Choose a video thumbnail">
+          <img class="workspace-thumbnail hidden" id="workspace-thumbnail" alt="Selected video thumbnail">
+          <span class="thumbnail-change-hint">Change thumbnail</span>
+        </button>
         <div class="top-actions">
           <div class="workspace-mode" id="workspace-mode" role="group" aria-label="Workspace layout">
             <button type="button" data-workspace-mode="editor" aria-pressed="true" title="Show editor only">Editor</button>
@@ -93,9 +88,13 @@
             <button class="button button-muted" id="export-text">↓ &nbsp;Save as TXT</button>
             <button class="button button-muted" id="play-audio" title="Read the text aloud with IVONA Ricardo"><span>▶</span> Play</button>
             <button class="button button-muted button-stop" id="stop-audio" title="Stop reading" aria-label="Stop reading" disabled><span>■</span> Stop</button>
-            <button class="button button-primary" id="export-audio" aria-busy="false" aria-valuemin="0" aria-valuemax="100">
+            <button class="button button-primary export-media-button" id="export-audio" aria-busy="false" aria-valuemin="0" aria-valuemax="100">
               <span class="export-progress-fill" aria-hidden="true"></span>
               <span class="export-button-label"><span>↓</span> Export MP3</span>
+            </button>
+            <button class="button button-primary export-media-button" id="export-video" aria-busy="false" aria-valuemin="0" aria-valuemax="100">
+              <span class="export-progress-fill" aria-hidden="true"></span>
+              <span class="export-button-label"><span>▣</span> Export MP4</span>
             </button>
           </div>
         </div>

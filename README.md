@@ -1,13 +1,13 @@
-# Text Reader
+# AudioBooker
 
-Text Reader is a desktop PDF text editor and narration tool. It uses Python for
+AudioBooker is a desktop PDF text editor and narration tool. It uses Python for
 PDF processing and speech export, with a local HTML interface hosted in a
 native webview. No Flet components or web service are used.
 
 ## Requirements
 
 - Python 3.10 or newer
-- FFmpeg available on `PATH` to export MP3 files
+- FFmpeg available on `PATH` to export MP3 and MP4 files
 - IVONA Ricardo SAPI5 voice installed and activated
 - On Linux, Wine plus `winepath`, with SAPI5 and IVONA Ricardo registered in the
   same Wine prefix
@@ -77,8 +77,8 @@ python -m pip install -r requirements.txt pyinstaller
 ```
 
 Run `./build_linux.sh` on Linux to create the single-file executable
-`build/TextReader`. Run `build_windows.sh` from Git Bash on Windows with native
-Windows Python to create `build/TextReader.exe`; PyInstaller cannot cross-build
+`build/AudioBooker`. Run `build_windows.sh` from Git Bash on Windows with native
+Windows Python to create `build/AudioBooker.exe`; PyInstaller cannot cross-build
 Windows executables from Linux. Both builds embed the web UI, application
 assets, default pronunciation data, and the application icon. If a `voices/`
 directory is present, its files are bundled too. The Windows executable uses
@@ -119,7 +119,8 @@ Use **Save filters** and **Load filters** to exchange filter settings as JSON.
 The same controls on the Pronunciation page save and load pronunciation
 dictionaries as JSON.
 
-Settings are stored in the user's Text Reader configuration directory. The
+Settings remain in the existing `text-reader` configuration directory so
+upgrading the app preserves prior settings and session data. The
 **Continue where I left off** option is enabled by default and restores the
 last PDF, edits, filter settings, voice controls, and workspace layout on the
 next launch.
@@ -127,10 +128,13 @@ next launch.
 ## Narration and exports
 
 Choose IVONA Ricardo and adjust the speed and pitch before playing the text or
-exporting an MP3. Export MP3 includes the entire filtered document across every
-PDF section, including saved edits, and synthesizes speech in sentence-aware
-chunks to support long documents while preserving pause markers. Its button
-shows synthesis and MP3-encoding progress until the export completes. Place the
+exporting audio or video. MP3 and MP4 exports include the entire filtered
+document across every PDF section, including saved edits, and synthesize speech
+in sentence-aware chunks to support long documents while preserving pause
+markers. MP4 contains the narration with a still image covering the video; choose
+the image on the first export, then click the workspace thumbnail to replace it.
+The selected image is remembered in application settings. Export buttons show
+synthesis and encoding progress until completion. Place the
 editor cursor where reading should begin, then click **Play text**. The button
 changes to **Pause** during playback and **Resume** while paused; **Stop** ends
 playback so you can choose another starting point.
@@ -161,7 +165,8 @@ markers are saved with the document session and included in TXT exports.
 Inserted text generally inherits the surrounding style; the PDF's embedded
 font data itself is not installed or embedded.
 
-The desktop application window uses `assets/icon.svg` as its icon.
+The app and web UI use `assets/icon.svg`; Windows builds use the matching
+`assets/icon.ico` for the executable and native window.
 
 On Linux, IVONA's Windows DLLs run under Wine only when the prefix has a working
 SAPI5 runtime and a registered, activated IVONA Ricardo voice. Having the DLLs

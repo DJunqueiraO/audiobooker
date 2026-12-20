@@ -1,0 +1,2 @@
+Ao lado de Export Mp3 adicione um botão Export Mp4, que exporta o audio em mp4 com uma thumbnail no vídeo todo.
+Ao clicar nesse botão se não tiver thumbnail definida, abra uma janela para selecionar a imagem que será usada como thumbnail. Se a thumbnail já estiver definida ela aparece em miniatura no lugar de "Yout workspace\ntext editor" que por sua vez também é um botão, que caso clicado, eu posso escolher a thumbnail novamente.

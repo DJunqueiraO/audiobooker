@@ -33,12 +33,12 @@ if [[ -d "$PROJECT_DIR/voices" ]]; then
   DATA_ARGS+=(--add-data "$PROJECT_DIR/voices:voices")
 fi
 
-rm -f "$BUILD_DIR/TextReader"
+rm -f "$BUILD_DIR/AudioBooker"
 "$BUILD_PYTHON" -m PyInstaller \
   --noconfirm \
   --clean \
   --onefile \
-  --name TextReader \
+  --name AudioBooker \
   --distpath "$BUILD_DIR" \
   --workpath "$BUILD_TMP/work" \
   --specpath "$BUILD_TMP" \
@@ -52,5 +52,5 @@ rm -f "$BUILD_DIR/TextReader"
   --hidden-import PyQt6.QtWebEngineWidgets \
   "$PROJECT_DIR/main.py"
 
-chmod +x "$BUILD_DIR/TextReader"
-printf 'Linux executable created: %s\n' "$BUILD_DIR/TextReader"
+chmod +x "$BUILD_DIR/AudioBooker"
+printf 'Linux executable created: %s\n' "$BUILD_DIR/AudioBooker"

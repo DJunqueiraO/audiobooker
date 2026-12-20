@@ -35,13 +35,13 @@ if [[ -d "$PROJECT_DIR/voices" ]]; then
   DATA_ARGS+=(--add-data "$PROJECT_DIR/voices;voices")
 fi
 
-rm -f "$BUILD_DIR/TextReader.exe"
+rm -f "$BUILD_DIR/AudioBooker.exe"
 "$PYTHON" -m PyInstaller \
   --noconfirm \
   --clean \
   --onefile \
   --windowed \
-  --name TextReader \
+  --name AudioBooker \
   --icon "$PROJECT_DIR/assets/icon.ico" \
   --distpath "$BUILD_DIR" \
   --workpath "$BUILD_TMP/work" \
@@ -60,8 +60,8 @@ rm -f "$BUILD_DIR/TextReader.exe"
   --hidden-import pywintypes \
   "$PROJECT_DIR/main.py"
 
-if [[ ! -f "$BUILD_DIR/TextReader.exe" ]]; then
-  echo "PyInstaller did not create $BUILD_DIR/TextReader.exe." >&2
+if [[ ! -f "$BUILD_DIR/AudioBooker.exe" ]]; then
+  echo "PyInstaller did not create $BUILD_DIR/AudioBooker.exe." >&2
   exit 1
 fi
-printf 'Windows executable created: %s\n' "$BUILD_DIR/TextReader.exe"
+printf 'Windows executable created: %s\n' "$BUILD_DIR/AudioBooker.exe"
