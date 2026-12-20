@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Text Reader</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" aria-label="Text Reader home">
+        <span class="brand-mark">T</span>
+        <span>text<span class="brand-light">reader</span><small>PDF voice studio</small></span>
+      </a>
+      <div class="nav-label">WORKSPACE</div>
+      <nav>
+        <button class="nav-item active" data-page="editor"><span class="nav-icon">▤</span> Editor</button>
+        <button class="nav-item" data-page="filters"><span class="nav-icon">☷</span> Filters</button>
+        <button class="nav-item" data-page="pronunciation"><span class="nav-icon">◖</span> Pronunciation</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="online-dot"></div>
+        <span>All changes stay on your device</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div><div class="eyebrow" id="page-eyebrow">YOUR WORKSPACE</div><h1 id="page-title">Text editor</h1></div>
+        <div class="top-actions">
+          <button class="button button-quiet" id="open-pdf"><span>＋</span> Open PDF</button>
+          <div class="avatar">TR</div>
+        </div>
+      </header>
+
+      <section class="page active" id="page-editor">
+        <div class="editor-toolbar">
+          <div class="file-label"><span class="file-icon">PDF</span><span id="file-name">Untitled document</span><span class="saved-dot"></span></div>
+          <div class="toolbar-actions">
+            <button class="icon-button" id="find-toggle" title="Find (Ctrl+F)">⌕ <span>Find</span></button>
+            <button class="icon-button" id="replace-toggle" title="Replace (Ctrl+H)">↔ <span>Replace</span></button>
+            <button class="icon-button" id="pause-insert" title="Insert pause marker">Ⅱ <span>Pause</span></button>
+          </div>
+        </div>
+        <div class="find-panel hidden" id="find-panel">
+          <div class="find-row"><input id="find-input" placeholder="Find in text"><input id="replace-input" placeholder="Replace with"><label class="check-label"><input type="checkbox" id="regex-toggle"> Regex</label><button class="button button-small" id="find-next">Find next</button><button class="button button-small button-muted" id="replace-one">Replace</button><button class="button button-small button-muted" id="replace-all">Replace all</button><button class="close-button" id="find-close">×</button></div>
+          <div class="find-hint" id="find-status">Find text or use a regular expression.</div>
+        </div>
+        <div class="editor-card">
+          <div class="editor-gutter"><span>EDIT</span><span id="cursor-status">ALT + CLICK FOR MULTI-CURSOR</span></div>
+          <textarea id="editor" spellcheck="false" placeholder="Open a PDF to extract its text, or start typing here…"></textarea>
+          <div class="editor-footer"><span id="word-count">0 words</span><span>Ctrl+S to save · Ctrl+Shift+S to save as</span></div>
+        </div>
+        <div class="voice-card">
+          <div class="voice-select"><label for="voice-select">NARRATOR VOICE</label><select id="voice-select"><option value="">Loading voices…</option></select></div>
+          <div class="slider-control"><label for="rate-slider">Speed <span id="rate-value">1.0×</span></label><input id="rate-slider" type="range" min="0.5" max="2" step="0.1" value="1"></div>
+          <div class="slider-control"><label for="pitch-slider">Pitch <span id="pitch-value">1.0×</span></label><input id="pitch-slider" type="range" min="0.7" max="1.4" step="0.05" value="1"></div>
+          <button class="button button-primary" id="export-audio"><span>▶</span> Export MP3</button>
+        </div>
+        <div class="bottom-actions">
+          <span class="helper-text">Your filtered text is ready to read or export.</span>
+          <button class="button button-muted" id="export-text">↓ &nbsp;Save as TXT</button>
+        </div>
+      </section>
+
+      <section class="page" id="page-filters">
+        <div class="section-intro">
+          <div><div class="eyebrow">PDF PROCESSING</div><h2>Clean up your text</h2><p>Remove page furniture and choose which text styles remain in the editor.</p></div>
+          <button class="button button-muted" id="filters-open-pdf">Open a PDF</button>
+        </div>
+        <div class="settings-card">
+          <div class="card-heading"><div><h3>Page boundaries</h3><p>Characters inside these page margins will be removed.</p></div><span class="settings-symbol">↕</span></div>
+          <div class="boundary-grid">
+            <label class="field-label">Trim header <span>from page top</span><div class="number-field"><input type="number" id="header-height" min="0" step="1" value="0"><span>pt</span></div></label>
+            <label class="field-label">Trim footer <span>from page bottom</span><div class="number-field"><input type="number" id="footer-height" min="0" step="1" value="0"><span>pt</span></div></label>
+          </div>
+        </div>
+        <div class="settings-card styles-card">
+          <div class="card-heading"><div><h3>Font styles</h3><p id="styles-help">Load a PDF to discover its fonts and sizes.</p></div></div>
+          <div class="style-mode">
+            <span>Selected styles</span><select id="style-mode"><option value="exclude">Remove selected styles</option><option value="include">Keep only selected styles</option></select>
+          </div>
+          <div class="style-list" id="style-list"><div class="empty-state">Font styles from your PDF will appear here.</div></div>
+        </div>
+        <div class="page-actions"><button class="button button-muted" data-back="editor">Cancel</button><button class="button button-primary" id="apply-filters">Apply filters <span>→</span></button></div>
+      </section>
+
+      <section class="page" id="page-pronunciation">
+        <div class="section-intro">
+          <div><div class="eyebrow">VOICE SETTINGS</div><h2>Pronunciation dictionary</h2><p>Replace words with their preferred spoken form when exporting audio.</p></div>
+          <button class="button button-muted" id="toggle-all">Enable all</button>
+        </div>
+        <div class="settings-card pronunciation-card">
+          <div class="card-heading"><div><h3>Custom pronunciations</h3><p>Enabled entries are applied to the audio, not the editor text.</p></div><span class="count-pill" id="pronunciation-count">0 entries</span></div>
+          <div class="pronunciation-list" id="pronunciation-list"></div>
+          <button class="add-row" id="add-pronunciation">＋ Add pronunciation</button>
+        </div>
+        <div class="page-actions"><span class="helper-text">Saved locally as a JSON list.</span><button class="button button-primary" id="save-pronunciations">Save dictionary</button></div>
+      </section>
+      <div class="toast hidden" id="toast" role="status"></div>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,78 @@
+# Text Reader
+
+Text Reader is a desktop PDF text editor and narration tool. It uses Python for
+PDF processing and speech export, with a local HTML interface hosted in a
+native webview. No Flet components or web service are used.
+
+## Requirements
+
+- Python 3.10 or newer
+- FFmpeg available on `PATH` to export MP3 files
+- A system speech engine and at least one installed voice
+- A desktop webview runtime. On Windows, install the WebView2 Runtime. On
+  Linux, install Qt 6 libraries; on macOS, the native WebKit runtime is used.
+
+For Windows PDF narration, `pyttsx3` uses SAPI5 voices. On Linux, it normally
+uses eSpeak. Available system voices are discovered from the active speech
+engine.
+
+## Install and run
+
+From the project directory:
+
+```shell
+python -m venv .venv
+```
+
+Activate the virtual environment, then install the Python packages:
+
+```shell
+python -m pip install -r requirements.txt
+python main.py
+```
+
+The application stores its pronunciation dictionary in
+`data/pronunciations.json`. PDF content and exports are processed locally.
+
+## Open and filter a PDF
+
+Choose **Open PDF** to extract text and discover the document's font families
+and sizes. In **Filters**, trim a configurable number of PDF points from the
+top or bottom of every page. Select styles to remove, or switch to **Keep only
+selected styles**. Applying filters replaces the editor contents; subsequent
+editor changes are independent of the extracted PDF.
+
+Use the editor's Find and Replace controls for literal searches, or enable
+**Regex** for regular-expression search. **Replace all** applies the expression
+to the whole editor. Press `Alt` and click in the editor to add a cursor;
+typing and backspace/delete operate at each cursor. Standard text-area
+selection, copy, and paste behavior is retained.
+
+## Narration and exports
+
+Choose an installed narrator voice and adjust the speed and pitch before
+exporting an MP3. MP3 export requires FFmpeg. Voice speed is set in the speech
+engine; pitch is adjusted by FFmpeg. Pause markers such as `[PAUSE: 0.1]` insert
+silence of the requested duration in seconds.
+
+The `voices/` directory is scanned for bundled SAPI voice DLL names so those
+voices can be shown alongside system voices. A DLL cannot be loaded as a
+portable speech engine by itself: bundled Windows voices must be installed and
+registered with SAPI by their vendor before they can synthesize speech. Such
+bundled entries are shown as unavailable until a matching installed voice is
+found. DLLs are not registered or executed by this application.
+
+The pronunciation dictionary is saved as a JSON list of objects with
+`keyword`, `pronounce`, and `activated` properties. Enabled replacements are
+applied to exported audio, leaving the editor text unchanged.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+F` | Find |
+| `Ctrl+H` | Find and replace |
+| `Ctrl+S` | Save editor text as TXT |
+| `Ctrl+Shift+S` | Save editor text under another TXT name |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Ctrl+A`, `Ctrl+C`, `Ctrl+V` | Select all, copy, paste |
