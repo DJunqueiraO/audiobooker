@@ -59,7 +59,17 @@
           </div>
         </div>
         <div class="find-panel hidden" id="find-panel">
-          <div class="find-row"><input id="find-input" placeholder="Find in text"><input id="replace-input" placeholder="Replace with"><label class="check-label"><input type="checkbox" id="regex-toggle"> Regex</label><button class="button button-small" id="find-next">Find next</button><button class="button button-small button-muted" id="replace-one">Replace</button><button class="button button-small button-muted" id="replace-all">Replace all</button><button class="close-button" id="find-close">×</button></div>
+          <div class="find-row">
+            <input id="find-input" type="search" placeholder="Find in document" aria-label="Find in document">
+            <input id="replace-input" type="text" placeholder="Replace with" aria-label="Replace with">
+            <label class="check-label"><input type="checkbox" id="regex-toggle"> Regex</label>
+            <label class="check-label"><input type="checkbox" id="match-case-toggle"> Match case</label>
+            <button class="button button-small" id="find-previous" type="button" title="Previous match (Shift+Enter)">Previous</button>
+            <button class="button button-small" id="find-next" type="button" title="Next match (Enter)">Next</button>
+            <button class="button button-small button-muted" id="replace-one" type="button">Replace</button>
+            <button class="button button-small button-muted" id="replace-all" type="button">Replace all</button>
+            <button class="close-button" id="find-close" type="button" title="Close (Escape)" aria-label="Close find">×</button>
+          </div>
           <div class="find-hint" id="find-status">Find text or use a regular expression.</div>
         </div>
         <div class="editor-card">

@@ -106,10 +106,14 @@ in those edits, and uses the new filter settings when extracting sections that
 have not been edited. An empty style selection leaves font styles unchanged,
 so header/footer trimming can be applied on its own.
 
-Use the editor's Find and Replace controls for literal searches, or enable
-**Regex** for regular-expression search. Find and Replace All search the full
-PDF, including sections not currently visible in the editor. Press `Alt` and
-click in the editor to add a cursor; typing and backspace/delete operate at
+Use `Ctrl+F` to open Find and `Ctrl+H` to show Replace; selected editor text is
+copied into the search field. Press `Enter` for the next match, `Shift+Enter`
+for the previous match, and `Escape` to close the panel. Searches are
+case-insensitive by default; enable **Match case** or **Regex** as needed.
+Find and Replace All search the full PDF, including sections not currently visible in the
+editor. Search navigation switches to the matching 50-page section and selects
+the match there, scrolling the editor to keep it in view. Press `Alt` and click in the editor to add a cursor; typing
+and backspace/delete operate at
 each cursor. Standard selection, copy, and paste behavior is retained.
 Use **Editor**, **Split**, and **Filters** in the top bar to show either pane
 alone or both side by side. The filter pane previews a PDF page with blue header

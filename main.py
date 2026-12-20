@@ -2046,10 +2046,13 @@ class DesktopApi:
             ],
         }
 
-    def find_document(self, query: str, regex: bool = False) -> dict[str, Any]:
+    def find_document(
+        self, query: str, regex: bool = False, match_case: bool = False
+    ) -> dict[str, Any]:
         if not query:
             return {"matches": []}
-        expression = re.compile(query if regex else re.escape(query), re.MULTILINE)
+        flags = re.MULTILINE | (0 if match_case else re.IGNORECASE)
+        expression = re.compile(query if regex else re.escape(query), flags)
         matches = []
         section_count = (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION
         if not self.pages:
@@ -2074,12 +2077,14 @@ class DesktopApi:
         regex: bool = False,
         section_index: int | None = None,
         match_start: int | None = None,
+        match_case: bool = False,
     ) -> dict[str, Any]:
         if not self.pages:
             raise ValueError("Open a PDF before replacing text across the document.")
         if not query:
             return {"count": 0, "sections": [], "start": 0, "end": 0}
-        expression = re.compile(query if regex else re.escape(query), re.MULTILINE)
+        flags = re.MULTILINE | (0 if match_case else re.IGNORECASE)
+        expression = re.compile(query if regex else re.escape(query), flags)
         previous_edits = copy.deepcopy(self.section_edits)
         total_replaced = 0
         section_count = (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION

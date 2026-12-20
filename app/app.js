@@ -282,14 +282,17 @@ function updateSectionControls() {
 }
 
 async function loadSection(sectionIndex) {
-  if (sectionIndex < 0 || sectionIndex >= state.sectionCount || sectionIndex === state.sectionIndex) return;
+  if (sectionIndex < 0 || sectionIndex >= state.sectionCount) return false;
+  if (sectionIndex === state.sectionIndex) return true;
   try {
     await syncCurrentSection();
     const result = await window.pywebview.api.get_section(sectionIndex);
     showSection(result);
     scheduleSessionPersist();
+    return state.sectionIndex === sectionIndex;
   } catch (error) {
     notify(error.message || String(error), true);
+    return false;
   }
 }
 
@@ -460,7 +463,9 @@ function offsetAtPoint(node, offset) {
 
 function selectionOffsets() {
   const selection = window.getSelection();
-  if (!selection || !selection.rangeCount || !editor.contains(selection.anchorNode)) return { start: 0, end: 0 };
+  if (!selection || !selection.rangeCount || !editor.contains(selection.anchorNode)) {
+    return { ...state.editorSelection };
+  }
   const range = selection.getRangeAt(0);
   const start = offsetAtPoint(range.startContainer, range.startOffset);
   const end = offsetAtPoint(range.endContainer, range.endOffset);
@@ -475,7 +480,7 @@ function updateReadingCursor() {
   state.cursorOffset = offsetAtPoint(selection.anchorNode, selection.anchorOffset);
 }
 
-function setSelection(start, end = start) {
+function setSelection(start, end = start, focusEditor = true) {
   const length = editorText().length;
   const selectionStart = Math.min(length, Math.max(0, start));
   const selectionEnd = Math.min(length, Math.max(0, end));
@@ -487,9 +492,24 @@ function setSelection(start, end = start) {
   const selection = window.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
-  editor.focus();
+  if (focusEditor) editor.focus();
   state.editorSelection = { start: selectionStart, end: selectionEnd };
   state.cursorOffset = selectionStart;
+}
+
+function scrollEditorToSelection() {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || !editor.contains(selection.anchorNode)) return;
+  const range = selection.getRangeAt(0);
+  const lineRect = [...range.getClientRects()].find((rect) => rect.height > 0)
+    || range.getBoundingClientRect();
+  if (!lineRect.height) return;
+  const editorRect = editor.getBoundingClientRect();
+  const targetTop = editor.scrollTop
+    + lineRect.top
+    - editorRect.top
+    - (editor.clientHeight - lineRect.height) / 2;
+  editor.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
 }
 
 function replaceTextRange(start, end, replacement) {
@@ -1004,23 +1024,37 @@ async function toggleCurrentStyleFilter() {
 }
 
 function setFindPanel(replace) {
+  updateReadingCursor();
+  const panelWasOpen = !$("#find-panel").classList.contains("hidden");
+  const { start, end } = state.editorSelection;
+  const selectedText = !panelWasOpen && start !== end ? editorText().slice(start, end) : "";
   $("#find-panel").classList.remove("hidden");
   $("#replace-input").classList.toggle("hidden", !replace);
   $("#replace-one").classList.toggle("hidden", !replace);
   $("#replace-all").classList.toggle("hidden", !replace);
+  if (selectedText) $("#find-input").value = selectedText;
   $("#find-input").focus();
   $("#find-input").select();
+  $("#find-status").textContent = selectedText
+    ? "Selected text ready to search across the document."
+    : "Find text across the entire document. Enter: next match · Shift+Enter: previous match · Escape: close.";
 }
 
 async function findMatches() {
   const query = $("#find-input").value;
   if (!query) return [];
   try {
+    const regex = $("#regex-toggle").checked;
+    const flags = `${regex ? "gm" : "g"}${$("#match-case-toggle").checked ? "" : "i"}`;
     if (state.totalPages) {
-      const result = await window.pywebview.api.find_document(query, $("#regex-toggle").checked);
+      const result = await window.pywebview.api.find_document(
+        query,
+        regex,
+        $("#match-case-toggle").checked,
+      );
       return result.matches;
     }
-    const expression = $("#regex-toggle").checked ? new RegExp(query, "g") : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
+    const expression = new RegExp(regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
     return [...editorText().matchAll(expression)].map((match) => ({ sectionIndex: state.sectionIndex, start: match.index, end: match.index + match[0].length, text: match[0] }));
   } catch (error) {
     $("#find-status").textContent = `Invalid regular expression: ${error.message}`;
@@ -1031,18 +1065,42 @@ async function findMatches() {
 async function findNext() {
   const matches = await findMatches();
   if (matches === null) return;
+  if (!matches.length) {
+    $("#find-status").textContent = "No matches";
+    return false;
+  }
   const { end } = selectionOffsets();
   const next = matches.find((match) => match.sectionIndex === state.sectionIndex && match.start >= end)
     || matches.find((match) => match.sectionIndex > state.sectionIndex)
     || matches[0];
-  $("#find-status").textContent = matches.length
-    ? `${matches.length} match${matches.length === 1 ? "" : "es"} across document`
-    : "No matches";
-  if (next) {
-    if (next.sectionIndex !== state.sectionIndex) await loadSection(next.sectionIndex);
-    setSelection(next.start, next.end);
-    updateFontStatus();
+  if (next.sectionIndex !== state.sectionIndex && !await loadSection(next.sectionIndex)) return;
+  setSelection(next.start, next.end, false);
+  scrollEditorToSelection();
+  $("#find-input").focus();
+  updateFontStatus();
+  $("#find-status").textContent = `Match ${matches.indexOf(next) + 1} of ${matches.length}`;
+  return true;
+}
+
+async function findPrevious() {
+  const matches = await findMatches();
+  if (matches === null) return;
+  if (!matches.length) {
+    $("#find-status").textContent = "No matches";
+    return false;
   }
+  const { start } = selectionOffsets();
+  const previous = [...matches].reverse().find(
+    (match) => match.sectionIndex === state.sectionIndex && match.end <= start,
+  ) || [...matches].reverse().find((match) => match.sectionIndex < state.sectionIndex)
+    || matches[matches.length - 1];
+  if (previous.sectionIndex !== state.sectionIndex && !await loadSection(previous.sectionIndex)) return;
+  setSelection(previous.start, previous.end, false);
+  scrollEditorToSelection();
+  $("#find-input").focus();
+  updateFontStatus();
+  $("#find-status").textContent = `Match ${matches.indexOf(previous) + 1} of ${matches.length}`;
+  return true;
 }
 
 async function replaceCurrent() {
@@ -1062,6 +1120,7 @@ async function replaceCurrent() {
         $("#regex-toggle").checked,
         state.sectionIndex,
         match.start,
+        $("#match-case-toggle").checked,
       );
       result.sections.forEach((sectionIndex) => state.editedSections.add(sectionIndex));
       result.sections.forEach((sectionIndex) => {
@@ -1071,8 +1130,8 @@ async function replaceCurrent() {
       state.undo = [];
       state.redo = [];
       showSection(await window.pywebview.api.get_section(state.sectionIndex));
-      setSelection(result.start, result.end);
-      $("#find-status").textContent = "Replaced one match";
+      setSelection(result.start, result.end, false);
+      if (!await findNext()) $("#find-status").textContent = "Replaced one match; no further matches";
     } catch (error) {
       notify(error.message || String(error), true);
     }
@@ -1081,10 +1140,11 @@ async function replaceCurrent() {
   recordUndo();
   const replacement = $("#replace-input").value;
   replaceTextRange(match.start, match.end, replacement);
+  setSelection(match.start, match.start + replacement.length, false);
   state.lastValue = editorSnapshot();
   updateWordCount();
   updateFontStatus();
-  $("#find-status").textContent = "Replaced one match";
+  if (!await findNext()) $("#find-status").textContent = "Replaced one match; no further matches";
 }
 
 async function replaceEveryMatch() {
@@ -1099,6 +1159,9 @@ async function replaceEveryMatch() {
         query,
         $("#replace-input").value,
         $("#regex-toggle").checked,
+        null,
+        null,
+        $("#match-case-toggle").checked,
       );
       result.sections.forEach((sectionIndex) => state.editedSections.add(sectionIndex));
       result.sections.forEach((sectionIndex) => {
@@ -1115,7 +1178,9 @@ async function replaceEveryMatch() {
     return;
   }
   try {
-    const expression = $("#regex-toggle").checked ? new RegExp(query, "gm") : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
+    const regex = $("#regex-toggle").checked;
+    const flags = `${regex ? "gm" : "g"}${$("#match-case-toggle").checked ? "" : "i"}`;
+    const expression = new RegExp(regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
     const replacement = $("#replace-input").value;
     const edits = matches.map((match) => ({ start: match.start, end: match.end, text: match.text, replacement: match.text.replace(expression, replacement) }));
     recordUndo();
@@ -1943,10 +2008,32 @@ $("#rate-slider").addEventListener("input", (event) => $("#rate-value").textCont
 $("#pitch-slider").addEventListener("input", (event) => $("#pitch-value").textContent = `${Number(event.target.value).toFixed(2)}×`);
 $("#find-toggle").addEventListener("click", () => setFindPanel(false));
 $("#replace-toggle").addEventListener("click", () => setFindPanel(true));
-$("#find-close").addEventListener("click", () => $("#find-panel").classList.add("hidden"));
+$("#find-close").addEventListener("click", () => {
+  $("#find-panel").classList.add("hidden");
+  editor.focus();
+});
 $("#find-next").addEventListener("click", findNext);
+$("#find-previous").addEventListener("click", findPrevious);
 $("#replace-one").addEventListener("click", replaceCurrent);
 $("#replace-all").addEventListener("click", replaceEveryMatch);
+$("#find-input").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  if (event.shiftKey) findPrevious();
+  else findNext();
+});
+$("#replace-input").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  if (event.ctrlKey || event.metaKey) replaceEveryMatch();
+  else if (event.shiftKey) findPrevious();
+  else replaceCurrent();
+});
+$("#find-input").addEventListener("input", () => {
+  $("#find-status").textContent = $("#find-input").value
+    ? "Press Enter to find the next match across the document."
+    : "Find text across the entire document. Enter: next match · Shift+Enter: previous match · Escape: close.";
+});
 $("#pause-insert").addEventListener("pointerdown", () => {
   const selection = window.getSelection();
   state.pauseInsertionRange = selection?.rangeCount && editor.contains(selection.anchorNode)
@@ -2250,5 +2337,11 @@ window.addEventListener("pywebviewready", async () => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") $("#settings-modal").classList.add("hidden");
+  if (event.key !== "Escape") return;
+  if (!$("#find-panel").classList.contains("hidden")) {
+    $("#find-panel").classList.add("hidden");
+    editor.focus();
+  } else {
+    $("#settings-modal").classList.add("hidden");
+  }
 });
