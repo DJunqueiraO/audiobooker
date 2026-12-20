@@ -1098,19 +1098,37 @@ function updateReadingCaret(offset) {
   const range = document.createRange();
   range.setStart(point.node, point.offset);
   range.collapse(true);
-  let rect = range.getBoundingClientRect();
+  const getCaretRect = () => {
+    let bounds = range.getBoundingClientRect();
+    let left = bounds.left;
+    if (!bounds.height && point.node.nodeType === Node.TEXT_NODE) {
+      const adjacent = document.createRange();
+      if (point.offset < point.node.length) {
+        adjacent.setStart(point.node, point.offset);
+        adjacent.setEnd(point.node, point.offset + 1);
+        bounds = adjacent.getBoundingClientRect();
+        left = bounds.left;
+      } else if (point.offset > 0) {
+        adjacent.setStart(point.node, point.offset - 1);
+        adjacent.setEnd(point.node, point.offset);
+        bounds = adjacent.getBoundingClientRect();
+        left = bounds.right;
+      }
+    }
+    return { bounds, left };
+  };
+  let caret = getCaretRect();
   const editorRect = editor.getBoundingClientRect();
-  if (rect.top < editorRect.top) {
-    editor.scrollTop -= editorRect.top - rect.top;
-  } else if (rect.bottom > editorRect.bottom) {
-    editor.scrollTop += rect.bottom - editorRect.bottom;
+  if (caret.bounds.top < editorRect.top) {
+    editor.scrollTop -= editorRect.top - caret.bounds.top;
+  } else if (caret.bounds.bottom > editorRect.bottom) {
+    editor.scrollTop += caret.bounds.bottom - editorRect.bottom;
   }
-  rect = range.getBoundingClientRect();
-  const cardRect = $(".editor-card").getBoundingClientRect();
-  if (!rect || (!rect.height && !rect.width)) return;
-  marker.style.left = `${rect.left - cardRect.left}px`;
-  marker.style.top = `${rect.top - cardRect.top}px`;
-  marker.style.height = `${Math.max(14, rect.height)}px`;
+  caret = getCaretRect();
+  if (!caret.bounds.height) return;
+  marker.style.left = `${caret.left}px`;
+  marker.style.top = `${caret.bounds.top}px`;
+  marker.style.height = `${Math.max(14, caret.bounds.height)}px`;
   marker.classList.remove("hidden");
   state.readingCaretSection = sectionIndex;
 }
