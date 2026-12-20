@@ -677,6 +677,35 @@ def _speech_chunks_with_offsets(text: str, limit: int = 420) -> list[tuple[str, 
     return chunks
 
 
+def _speech_word_offsets(
+    text: str, start_offset: int, end_offset: int, duration: float
+) -> list[tuple[float, int]]:
+    words = list(re.finditer(r"\S+", text))
+    if not words:
+        return [(0.0, start_offset), (duration, end_offset)]
+
+    weights: list[float] = []
+    for word in words:
+        token = word.group()
+        weight = max(1, len(token.rstrip(".,;:!?…'\"()[]{}"))) ** 0.72
+        if token.endswith(("…", "...")):
+            weight += 1.1
+        elif token.endswith((".", "!", "?")):
+            weight += 0.75
+        elif token.endswith((",", ";", ":")):
+            weight += 0.35
+        weights.append(weight)
+
+    total_weight = sum(weights)
+    elapsed_weight = 0.0
+    offsets = [(0.0, start_offset)]
+    for word_index, word in enumerate(words[1:], start=1):
+        elapsed_weight += weights[word_index - 1]
+        offsets.append((duration * elapsed_weight / total_weight, start_offset + word.start()))
+    offsets.append((duration, end_offset))
+    return offsets
+
+
 def _build_wav(
     text: str, voice_id: str, rate: int, output_path: Path, pitch: float = 1.0
 ) -> None:
@@ -798,6 +827,8 @@ class DesktopApi:
         self.preview_reading_started_at = 0.0
         self.preview_reading_duration = 0.0
         self.preview_reading_paused_offset = 0
+        self.preview_reading_word_offsets: list[tuple[float, int]] = []
+        self.preview_reading_elapsed_before_pause = 0.0
         self.wine_voice_bridge: subprocess.Popen[str] | None = None
         self.wine_voice_root: Path | None = None
         self.wine_voice_lock = threading.Lock()
@@ -1614,6 +1645,8 @@ class DesktopApi:
         self.preview_reading_started_at = 0.0
         self.preview_reading_duration = 0.0
         self.preview_reading_paused_offset = 0
+        self.preview_reading_word_offsets = []
+        self.preview_reading_elapsed_before_pause = 0.0
         worker = threading.Thread(
             target=self._prepare_preview_audio,
             args=(request_id, text, voice_id, int(rate), float(pitch), audio_path),
@@ -1691,6 +1724,9 @@ class DesktopApi:
                     self.preview_reading_duration = duration
                     self.preview_reading_started_at = time.monotonic()
                     self.preview_reading_paused_offset = 0
+                    self.preview_reading_word_offsets = _speech_word_offsets(
+                        text, 0, len(text), duration
+                    )
                     threading.Thread(target=self._cleanup_preview_process, args=(process, audio_path), daemon=True).start()
                     return
                 _, error = process.communicate()
@@ -1721,6 +1757,9 @@ class DesktopApi:
                     self.preview_reading_duration = duration
                     self.preview_reading_started_at = time.monotonic()
                     self.preview_reading_paused_offset = 0
+                    self.preview_reading_word_offsets = _speech_word_offsets(
+                        text, 0, len(text), duration
+                    )
                     cleanup = threading.Timer(
                         duration + 1, self._cleanup_native_preview, args=(audio_path,)
                     )
@@ -1775,11 +1814,22 @@ class DesktopApi:
                 return
             if not player or not player.stdin or player.poll() is not None:
                 raise RuntimeError("FFplay stopped while narration was streaming.")
-            try:
-                player.stdin.write(data)
-                player.stdin.flush()
-            except (BrokenPipeError, OSError) as error:
-                raise RuntimeError(f"Could not stream narration to FFplay: {error}") from error
+            channels = stream_channels or 1
+            sample_rate = stream_sample_rate or 22050
+            frames_per_packet = max(1, sample_rate // 10)
+            bytes_per_packet = frames_per_packet * channels * 2
+            started_at = time.monotonic()
+            for packet_index, start in enumerate(range(0, len(data), bytes_per_packet)):
+                verify_active()
+                target_time = started_at + packet_index * frames_per_packet / sample_rate
+                delay = target_time - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                try:
+                    player.stdin.write(data[start : start + bytes_per_packet])
+                    player.stdin.flush()
+                except (BrokenPipeError, OSError) as error:
+                    raise RuntimeError(f"Could not stream narration to FFplay: {error}") from error
 
         def write_silence(duration: float, channels: int, sample_rate: int) -> None:
             bytes_per_frame = channels * 2
@@ -1851,6 +1901,7 @@ class DesktopApi:
                     self.preview_reading_started_at = 0.0
                     self.preview_reading_duration = 0.0
                     self.preview_reading_paused_offset = start_offset
+                    self.preview_reading_word_offsets = [(0.0, start_offset)]
                     continue
 
                 output_path = Path(value)
@@ -1958,6 +2009,10 @@ class DesktopApi:
                         self.preview_reading_duration = chunk_duration
                         self.preview_reading_started_at = time.monotonic()
                         self.preview_reading_paused_offset = start_offset
+                        self.preview_reading_elapsed_before_pause = 0.0
+                        self.preview_reading_word_offsets = _speech_word_offsets(
+                            str(value), start_offset, end_offset, chunk_duration
+                        )
                         write_audio(source.readframes(source.getnframes()))
                 finally:
                     output_path.unlink(missing_ok=True)
@@ -2040,6 +2095,11 @@ class DesktopApi:
             raise RuntimeError("The current audio player does not support pausing.")
         if not self.preview_paused:
             self.preview_reading_paused_offset = self._preview_reading_offset()
+            self.preview_reading_elapsed_before_pause = (
+                max(0.0, time.monotonic() - self.preview_reading_started_at)
+                if self.preview_reading_started_at
+                else 0.0
+            )
             try:
                 if sys.platform.startswith("linux"):
                     os.kill(process.pid, signal.SIGSTOP)
@@ -2056,18 +2116,10 @@ class DesktopApi:
         if not process or process.poll() is not None or not process.stdin:
             raise RuntimeError("There is no paused audio playback to resume.")
         if self.preview_paused:
-            previous_start = self.preview_reading_start
-            previous_end = self.preview_reading_end
-            previous_duration = self.preview_reading_duration
-            paused_offset = self.preview_reading_paused_offset
-            remaining_fraction = (
-                (previous_end - paused_offset) / (previous_end - previous_start)
-                if previous_end > previous_start
-                else 0.0
-            )
-            self.preview_reading_start = paused_offset
-            self.preview_reading_duration = previous_duration * max(0.0, min(1.0, remaining_fraction))
-            self.preview_reading_started_at = time.monotonic()
+            if self.preview_reading_started_at:
+                self.preview_reading_started_at = (
+                    time.monotonic() - self.preview_reading_elapsed_before_pause
+                )
             try:
                 if sys.platform.startswith("linux"):
                     os.kill(process.pid, signal.SIGCONT)
@@ -2105,6 +2157,8 @@ class DesktopApi:
         self.preview_reading_end = 0
         self.preview_reading_duration = 0.0
         self.preview_reading_paused_offset = 0
+        self.preview_reading_word_offsets = []
+        self.preview_reading_elapsed_before_pause = 0.0
         if self.preview_audio_path and not was_preparing:
             self.preview_audio_path.unlink(missing_ok=True)
             self.preview_audio_path = None
@@ -2117,12 +2171,13 @@ class DesktopApi:
             return self.preview_reading_paused_offset
         if not self.preview_reading_started_at or self.preview_reading_duration <= 0:
             return self.preview_reading_start
-        progress = (time.monotonic() - self.preview_reading_started_at) / self.preview_reading_duration
-        progress = max(0.0, min(1.0, progress))
-        return round(
-            self.preview_reading_start
-            + (self.preview_reading_end - self.preview_reading_start) * progress
-        )
+        elapsed = max(0.0, time.monotonic() - self.preview_reading_started_at)
+        offset = self.preview_reading_start
+        for word_time, word_offset in self.preview_reading_word_offsets:
+            if elapsed < word_time:
+                break
+            offset = word_offset
+        return offset
 
     def save_pronunciations(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         if not self.window:

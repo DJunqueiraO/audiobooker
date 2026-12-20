@@ -23,6 +23,7 @@ const state = {
   previewPageLoading: false,
   previewPageRequestId: 0,
   stylePreviewIds: [],
+  editorHoverStyleId: null,
   currentButtonStyleIds: [],
   continueWhereLeftOff: true,
   restoringSession: false,
@@ -158,7 +159,14 @@ function renderStylePreview() {
   const previewIds = new Set(state.stylePreviewIds);
   editor.querySelectorAll("span[data-style-id]").forEach((span) => {
     span.classList.toggle("style-filter-preview-target", previewIds.has(span.dataset.styleId));
+    span.classList.toggle("editor-hover-style-target", span.dataset.styleId === state.editorHoverStyleId);
   });
+}
+
+function setEditorHoverStyle(styleId = null) {
+  if (state.editorHoverStyleId === styleId) return;
+  state.editorHoverStyleId = styleId;
+  renderStylePreview();
 }
 
 function createPageDivider(pageNumber) {
@@ -1000,12 +1008,63 @@ async function saveText(suggestedName = "filtered-text.txt", saveAs = false) {
   }
 }
 
-function narrationText(sourceText) {
-  let text = sourceText;
+function narrationTextWithSourceOffsets(sourceText) {
+  let textPoints = Array.from(sourceText);
+  let sourceBoundaries = Array.from({ length: textPoints.length + 1 }, (_, index) => index);
   for (const item of readPronunciationsFromForm()) {
-    if (item.activated && item.keyword) text = text.split(item.keyword).join(item.pronounce);
+    if (!item.activated || !item.keyword) continue;
+    const replacement = Array.from(item.pronounce);
+    const textValue = textPoints.join("");
+    const utf16Boundaries = [0];
+    for (const character of textPoints) {
+      utf16Boundaries.push(utf16Boundaries.at(-1) + character.length);
+    }
+    const codePointIndexAt = (utf16Offset) => {
+      let low = 0;
+      let high = utf16Boundaries.length - 1;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (utf16Boundaries[middle] < utf16Offset) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    const outputPoints = [];
+    const outputBoundaries = [];
+    let cursor = 0;
+    let searchFrom = 0;
+    const appendOriginal = (start, end) => {
+      if (!outputBoundaries.length) outputBoundaries.push(sourceBoundaries[start]);
+      for (let index = start; index < end; index += 1) {
+        outputPoints.push(textPoints[index]);
+        outputBoundaries.push(sourceBoundaries[index + 1]);
+      }
+    };
+    let matchIndex = textValue.indexOf(item.keyword, searchFrom);
+    while (matchIndex !== -1) {
+      const matchStart = codePointIndexAt(matchIndex);
+      const matchEnd = codePointIndexAt(matchIndex + item.keyword.length);
+      appendOriginal(cursor, matchStart);
+      const sourceStart = sourceBoundaries[matchStart];
+      const sourceEnd = sourceBoundaries[matchEnd];
+      if (!outputBoundaries.length) outputBoundaries.push(sourceStart);
+      for (let index = 0; index < replacement.length; index += 1) {
+        outputPoints.push(replacement[index]);
+        outputBoundaries.push(index === replacement.length - 1
+          ? sourceEnd
+          : Math.round(sourceStart + (sourceEnd - sourceStart) * (index + 1) / replacement.length));
+      }
+      if (!replacement.length) outputBoundaries[outputBoundaries.length - 1] = sourceEnd;
+      cursor = matchEnd;
+      searchFrom = matchIndex + item.keyword.length;
+      matchIndex = textValue.indexOf(item.keyword, searchFrom);
+    }
+    appendOriginal(cursor, textPoints.length);
+    if (!outputBoundaries.length) outputBoundaries.push(sourceBoundaries.at(-1));
+    textPoints = outputPoints;
+    sourceBoundaries = outputBoundaries;
   }
-  return text;
+  return { text: textPoints.join(""), sourceOffsetMap: sourceBoundaries };
 }
 
 function narrationSettings(sourceText) {
@@ -1014,8 +1073,10 @@ function narrationSettings(sourceText) {
   if (!option || !selected.value || option.disabled) {
     throw new Error(option?.dataset.note || "IVONA Ricardo is not available in the configured speech engine.");
   }
+  const narration = narrationTextWithSourceOffsets(sourceText);
   return {
-    text: narrationText(sourceText),
+    text: narration.text,
+    sourceOffsetMap: narration.sourceOffsetMap,
     voice: selected.value,
     rate: Math.round(200 * Number($("#rate-slider").value)),
     pitch: Number($("#pitch-slider").value),
@@ -1052,10 +1113,8 @@ function updateReadingCaret(offset) {
   const marker = $("#reading-caret");
   const map = state.readingMap;
   if (!map || !Number.isFinite(offset)) return;
-  const ratio = map.narrationLength
-    ? Math.max(0, Math.min(1, offset / map.narrationLength))
-    : 1;
-  const sourceOffset = Math.round(ratio * map.sourceLength);
+  const narrationOffset = Math.max(0, Math.min(map.sourceOffsetMap.length - 1, offset));
+  const sourceOffset = map.sourceOffsetMap[narrationOffset] ?? map.sourceLength;
   let sectionIndex = state.sectionIndex;
   let localCodePointOffset = map.plainStartOffset + sourceOffset;
   if (map.sectionOffsets.length) {
@@ -1203,7 +1262,7 @@ async function togglePreview() {
     state.readingMap = {
       sourceText: text,
       sourceLength: Array.from(text).length,
-      narrationLength: Array.from(settings.text).length,
+      sourceOffsetMap: settings.sourceOffsetMap,
       sectionOffsets,
       plainStartOffset: readingOffset,
     };
@@ -1512,6 +1571,11 @@ $("#style-list").addEventListener("focusout", (event) => {
   const checkbox = event.target.closest(".style-checkbox");
   if (checkbox && !checkbox.matches(":hover")) setStylePreview();
 });
+editor.addEventListener("pointermove", (event) => {
+  const styleSpan = event.target.closest("span[data-style-id]");
+  setEditorHoverStyle(styleSpan?.dataset.styleId ?? null);
+});
+editor.addEventListener("pointerleave", () => setEditorHoverStyle());
 $("#style-list").addEventListener("change", (event) => {
   const checkbox = event.target.closest(".style-checkbox");
   if (!checkbox) return;
