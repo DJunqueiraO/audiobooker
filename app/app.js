@@ -21,6 +21,8 @@ const state = {
   previewPage: null,
   previewPageLoading: false,
   previewPageRequestId: 0,
+  stylePreviewIds: [],
+  currentButtonStyleIds: [],
   editedSections: new Set(),
   hasEdits: false,
   cursors: [],
@@ -135,6 +137,19 @@ function renderStyledText(text, runs = [], pageBreaks = [], pageStart = 0) {
     editor.append(createPageDivider(pageStart + breakIndex + 1));
   }
   if (!text.length) editor.append(document.createTextNode(""));
+  renderStylePreview();
+}
+
+function setStylePreview(styleIds = []) {
+  state.stylePreviewIds = [...new Set(styleIds)];
+  renderStylePreview();
+}
+
+function renderStylePreview() {
+  const previewIds = new Set(state.stylePreviewIds);
+  editor.querySelectorAll("span[data-style-id]").forEach((span) => {
+    span.classList.toggle("style-filter-preview-target", previewIds.has(span.dataset.styleId));
+  });
 }
 
 function createPageDivider(pageNumber) {
@@ -492,6 +507,7 @@ function updateFontStatus(buttonStyleIds = null) {
 
 function updateStyleFilterButton(styleIds) {
   const button = $("#filter-current-style");
+  state.currentButtonStyleIds = [...styleIds];
   const allEnabled = styleIds.length > 0 && styleIds.every((id) => state.selectedStyles.has(id));
   button.disabled = !styleIds.length || !state.styles.length;
   button.setAttribute("aria-pressed", String(allEnabled));
@@ -1177,6 +1193,34 @@ $("#apply-filters").addEventListener("click", applyFilters);
 $("#section-previous").addEventListener("click", () => loadSection(state.sectionIndex - 1));
 $("#section-next").addEventListener("click", () => loadSection(state.sectionIndex + 1));
 $("#filter-current-style").addEventListener("click", toggleCurrentStyleFilter);
+$("#filter-current-style").addEventListener("mouseenter", () => {
+  setStylePreview(state.currentButtonStyleIds);
+});
+$("#filter-current-style").addEventListener("mouseleave", (event) => {
+  if (!event.currentTarget.matches(":focus")) setStylePreview();
+});
+$("#filter-current-style").addEventListener("focus", () => {
+  setStylePreview(state.currentButtonStyleIds);
+});
+$("#filter-current-style").addEventListener("blur", (event) => {
+  if (!event.currentTarget.matches(":hover")) setStylePreview();
+});
+$("#style-list").addEventListener("pointerover", (event) => {
+  const checkbox = event.target.closest(".style-checkbox");
+  if (checkbox) setStylePreview([checkbox.value]);
+});
+$("#style-list").addEventListener("pointerout", (event) => {
+  const checkbox = event.target.closest(".style-checkbox");
+  if (checkbox && !checkbox.matches(":focus")) setStylePreview();
+});
+$("#style-list").addEventListener("focusin", (event) => {
+  const checkbox = event.target.closest(".style-checkbox");
+  if (checkbox) setStylePreview([checkbox.value]);
+});
+$("#style-list").addEventListener("focusout", (event) => {
+  const checkbox = event.target.closest(".style-checkbox");
+  if (checkbox && !checkbox.matches(":hover")) setStylePreview();
+});
 $("#style-list").addEventListener("change", (event) => {
   const checkbox = event.target.closest(".style-checkbox");
   if (!checkbox) return;
