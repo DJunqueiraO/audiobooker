@@ -20,6 +20,7 @@ const state = {
   hasEdits: false,
   cursors: [],
   previewPlaying: false,
+  voiceCheckId: 0,
 };
 let toastTimer;
 
@@ -747,6 +748,65 @@ function renderVoiceOptions(result) {
   updateVoiceNote();
 }
 
+async function checkConfiguredVoice() {
+  const checkId = ++state.voiceCheckId;
+  const select = $("#voice-select");
+  const option = document.createElement("option");
+  option.textContent = "Checking IVONA Ricardo…";
+  option.disabled = true;
+  option.dataset.note = "Starting the selected Wine instance and checking SAPI5.";
+  select.replaceChildren(option);
+  select.disabled = true;
+  updateVoiceNote();
+  $("#wine-settings-status").textContent = "Checking SAPI5 and IVONA Ricardo in the selected Wine prefix…";
+  try {
+    const result = await window.pywebview.api.check_voice();
+    if (checkId !== state.voiceCheckId) return;
+    renderVoiceOptions(result);
+    if (result.winePrefix) $("#wine-prefix-path").textContent = result.winePrefix;
+    const voice = (result.voices || []).find((item) => item.id === "ivona:ricardo");
+    $("#wine-settings-status").textContent = voice?.available
+      ? "IVONA Ricardo is available in this Wine instance."
+      : voice?.note || result.voiceError || "IVONA Ricardo was not found in this Wine instance.";
+  } catch (error) {
+    if (checkId !== state.voiceCheckId) return;
+    showVoiceError(error.message || String(error));
+    $("#wine-settings-status").textContent = error.message || String(error);
+  }
+}
+
+async function openSettings() {
+  $("#settings-modal").classList.remove("hidden");
+  $("#wine-settings-status").textContent = "Loading selected Wine prefix…";
+  try {
+    const settings = await window.pywebview.api.get_wine_settings();
+    $("#wine-prefix-path").textContent = settings.winePrefix;
+    $("#wine-settings-status").textContent = "Choose the Wine prefix containing the registered IVONA voice.";
+  } catch (error) {
+    $("#wine-settings-status").textContent = error.message || String(error);
+  }
+}
+
+async function chooseWinePrefix() {
+  const button = $("#choose-wine-prefix");
+  button.disabled = true;
+  $("#wine-settings-status").textContent = "Choose a Wine prefix folder…";
+  try {
+    const result = await window.pywebview.api.select_wine_prefix();
+    if (result.cancelled) {
+      $("#wine-settings-status").textContent = "No Wine prefix was selected.";
+      return;
+    }
+    $("#wine-prefix-path").textContent = result.winePrefix;
+    await checkConfiguredVoice();
+  } catch (error) {
+    $("#wine-settings-status").textContent = error.message || String(error);
+    notify(error.message || String(error), true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function showVoiceError(message) {
   const select = $("#voice-select");
   const option = document.createElement("option");
@@ -818,6 +878,13 @@ document.querySelectorAll(".nav-item").forEach((button) => button.addEventListen
 document.querySelectorAll("[data-back]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.back)));
 $("#open-pdf").addEventListener("click", openPdf);
 $("#filters-open-pdf").addEventListener("click", openPdf);
+$("#open-settings").addEventListener("click", openSettings);
+$("#close-settings").addEventListener("click", () => $("#settings-modal").classList.add("hidden"));
+$("#settings-modal").addEventListener("click", (event) => {
+  if (event.target === $("#settings-modal")) $("#settings-modal").classList.add("hidden");
+});
+$("#choose-wine-prefix").addEventListener("click", chooseWinePrefix);
+$("#check-wine-voice").addEventListener("click", checkConfiguredVoice);
 $("#apply-filters").addEventListener("click", applyFilters);
 $("#section-previous").addEventListener("click", () => loadSection(state.sectionIndex - 1));
 $("#section-next").addEventListener("click", () => loadSection(state.sectionIndex + 1));
@@ -1013,9 +1080,7 @@ window.addEventListener("pywebviewready", async () => {
     renderPronunciations();
     if (result.pronunciationError) notify(`Could not read pronunciation dictionary: ${result.pronunciationError}`, true);
     voiceSelect.addEventListener("change", updateVoiceNote);
-    window.pywebview.api.check_voice()
-      .then(renderVoiceOptions)
-      .catch((error) => showVoiceError(error.message || String(error)));
+    checkConfiguredVoice();
     setInterval(async () => {
       try {
         state.previewPlaying = (await window.pywebview.api.is_preview_playing()).playing;
@@ -1028,4 +1093,8 @@ window.addEventListener("pywebviewready", async () => {
     showVoiceError(error.message || String(error));
     notify(error.message || String(error), true);
   }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("#settings-modal").classList.add("hidden");
 });

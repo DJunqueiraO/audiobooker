@@ -24,6 +24,9 @@ Wine starts; failures are shown below the voice selector. The app does not
 register DLLs, install SAPI, or bypass IVONA activation. During Wine-prefix
 setup, matching runtime files from `voices/` are copied into the registered
 IVONA installation path without overwriting existing files.
+Use the gear button in the application header to choose which Wine prefix
+provides SAPI5 and IVONA; the selection is saved in
+`~/.config/text-reader/settings.json` (or `$XDG_CONFIG_HOME`).
 
 ## Install and run
 
@@ -50,12 +53,13 @@ Balabolka/IVONA prefix, run:
 python main.py --setup-ivona-wine --source-wine-prefix "$HOME/wine-balabolka"
 ```
 
-The setup copies the source prefix to
+The optional setup copies the source prefix to
 `$XDG_DATA_HOME/text-reader/wineprefix-ivona` (or
 `~/.local/share/text-reader/wineprefix-ivona`), repairs links that point back to
 the source prefix, and verifies IVONA through 32-bit SAPI. It never edits the
-source prefix or replaces an existing app prefix. Normal app launches use this
-dedicated prefix when it exists.
+source prefix or replaces an existing app prefix. The gear menu lets you choose
+any Wine prefix instead; the selected prefix is used for voice detection,
+preview, and MP3 export.
 
 ## Open and filter a PDF
 

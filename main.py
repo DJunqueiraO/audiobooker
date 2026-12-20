@@ -32,6 +32,9 @@ IVONA_PACKAGE_PATH = APP_ROOT / "voices" / "IVONA" / "IVONA 2 Voice"
 IVONA_WINE_PREFIX = Path(
     os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
 ) / "text-reader" / "wineprefix-ivona"
+WINE_SETTINGS_PATH = Path(
+    os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")
+) / "text-reader" / "settings.json"
 
 
 def _read_pronunciations() -> list[dict[str, Any]]:
@@ -113,7 +116,23 @@ def _wine_path(path: str | Path, direction: str) -> str:
     return result.stdout.strip()
 
 
+def _configured_wine_prefix() -> Path | None:
+    if not WINE_SETTINGS_PATH.is_file():
+        return None
+    try:
+        settings = json.loads(WINE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        prefix = settings["winePrefix"]
+        if not isinstance(prefix, str) or not prefix.strip():
+            raise ValueError("The configured Wine prefix must be a non-empty path.")
+        return Path(prefix).expanduser()
+    except (OSError, KeyError, json.JSONDecodeError, TypeError, ValueError) as error:
+        raise RuntimeError(f"Could not read Wine settings: {error}") from error
+
+
 def _ivona_wine_prefix() -> Path:
+    configured = _configured_wine_prefix()
+    if configured is not None:
+        return configured
     if IVONA_WINE_PREFIX.is_dir():
         return IVONA_WINE_PREFIX
     configured = os.environ.get("WINEPREFIX")
@@ -294,7 +313,7 @@ def _combine_voice_options() -> tuple[list[dict[str, Any]], str | None]:
     available = False
     note = ""
     if sys.platform.startswith("linux"):
-        available, note = _wine_ivona_status(stage_voice_files=not IVONA_WINE_PREFIX.is_dir())
+        available, note = _wine_ivona_status()
         name = "IVONA Ricardo (Wine SAPI5)"
     elif sys.platform == "win32":
         registered = _registered_voices()
@@ -647,7 +666,42 @@ class DesktopApi:
                 next((voice["id"] for voice in voices if voice["available"]), ""),
             ),
             "voiceError": voice_error,
+            "winePrefix": str(_ivona_wine_prefix()) if sys.platform.startswith("linux") else "",
         }
+
+    def get_wine_settings(self) -> dict[str, str]:
+        return {"winePrefix": str(_ivona_wine_prefix())}
+
+    def select_wine_prefix(self) -> dict[str, Any]:
+        if not self.window:
+            raise RuntimeError("The application window is not ready.")
+        try:
+            current = _ivona_wine_prefix()
+        except RuntimeError:
+            current = Path.home()
+        selected = self.window.create_file_dialog(
+            webview.FileDialog.FOLDER,
+            directory=str(current) if current.is_dir() else str(Path.home()),
+        )
+        if not selected:
+            return {"cancelled": True}
+        prefix = Path(selected[0]).expanduser().resolve()
+        if not prefix.is_dir() or not all(
+            (prefix / marker).is_file()
+            for marker in ("system.reg", "user.reg")
+        ) or not (prefix / "drive_c").is_dir():
+            raise ValueError(
+                "The selected folder is not a Wine prefix. Choose a folder containing "
+                "system.reg, user.reg, and drive_c."
+            )
+        WINE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = WINE_SETTINGS_PATH.with_suffix(".tmp")
+        temporary_path.write_text(
+            json.dumps({"winePrefix": str(prefix)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, WINE_SETTINGS_PATH)
+        return {"cancelled": False, "winePrefix": str(prefix)}
 
     def open_pdf(self) -> dict[str, Any]:
         if not self.window:

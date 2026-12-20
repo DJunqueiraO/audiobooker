@@ -30,6 +30,7 @@
         <div><div class="eyebrow" id="page-eyebrow">YOUR WORKSPACE</div><h1 id="page-title">Text editor</h1></div>
         <div class="top-actions">
           <button class="button button-quiet" id="open-pdf"><span>＋</span> Open PDF</button>
+          <button class="icon-button settings-button" id="open-settings" title="Settings" aria-label="Settings">⚙</button>
           <div class="avatar">TR</div>
         </div>
       </header>
@@ -107,6 +108,17 @@
         </div>
         <div class="page-actions"><span class="helper-text">Saved locally as a JSON list.</span><button class="button button-primary" id="save-pronunciations">Save dictionary</button></div>
       </section>
+      <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="settings-dialog">
+          <div class="dialog-heading"><div><div class="eyebrow">APPLICATION</div><h2 id="settings-title">Settings</h2></div><button class="close-button" id="close-settings" aria-label="Close settings">×</button></div>
+          <div class="settings-card wine-settings-card">
+            <div class="card-heading"><div><h3>IVONA Wine instance</h3><p>Select the Wine prefix where SAPI5 and IVONA Ricardo are installed.</p></div></div>
+            <div class="wine-prefix-path" id="wine-prefix-path">Loading Wine prefix…</div>
+            <div class="dialog-actions"><button class="button button-muted" id="choose-wine-prefix">Choose Wine prefix</button><button class="button button-primary" id="check-wine-voice">Check voice</button></div>
+            <p class="wine-settings-status" id="wine-settings-status" role="status">A Wine prefix must contain system.reg, user.reg, and drive_c.</p>
+          </div>
+        </div>
+      </div>
       <div class="toast hidden" id="toast" role="status"></div>
     </main>
   </div>

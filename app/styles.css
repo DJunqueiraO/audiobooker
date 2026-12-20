@@ -57,6 +57,15 @@ select,.number-field,input:not([type=checkbox]):not([type=range]){background:#20
 .voice-select select option:disabled{color:#777}
 .slider-control{flex:1;min-width:100px}.slider-control label{letter-spacing:0;font-size:11px}.slider-control label span{color:#ded3ff}
 input[type=range]{width:100%;height:4px;accent-color:var(--accent);cursor:pointer}
+.settings-button{width:37px;height:37px;border:1px solid var(--border);font-size:17px}
+.modal-backdrop{position:fixed;inset:0;display:grid;place-items:center;padding:20px;background:#08090bc9;z-index:10}
+.settings-dialog{width:min(520px,100%);padding:22px;background:#17181d;border:1px solid var(--border);border-radius:12px;box-shadow:0 20px 70px #0009}
+.dialog-heading{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:20px}
+.dialog-heading h2{margin:5px 0 0;font-size:21px}
+.wine-settings-card{margin:0;padding:17px}
+.wine-prefix-path{padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:#111216;color:#c5c4ce;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+.dialog-actions{display:flex;gap:9px;margin-top:12px}
+.wine-settings-status{min-height:16px;margin:12px 0 0;color:#a6a7b0;font-size:11px;line-height:1.5}
 .bottom-actions{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px}
 .font-tools{display:flex;min-width:0;align-items:center;gap:10px}
 .font-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
