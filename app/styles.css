@@ -163,9 +163,10 @@ input[type=range]{width:100%;height:4px;accent-color:var(--accent);cursor:pointe
 .pronunciation-card{padding-bottom:8px}
 .count-pill{border-radius:20px;background:#282633;color:#c2b5ff;padding:5px 9px;font-size:10px}
 .pronunciation-list{margin-top:15px}
-.pron-row{display:grid;grid-template-columns:24px minmax(100px,1fr) minmax(100px,1fr) 35px;align-items:center;gap:11px;padding:11px 0;border-top:1px solid #292a31}
+.pron-row{display:grid;grid-template-columns:24px minmax(100px,1fr) minmax(100px,1fr) 72px 35px;align-items:center;gap:11px;padding:11px 0;border-top:1px solid #292a31}
 .pron-row input[type=checkbox]{accent-color:var(--accent)}
 .pron-row input[type=text]{width:100%;padding:9px;font-size:11px}
+.pron-regex-toggle{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:10px;white-space:nowrap}
 .delete-row{border:0;background:transparent;color:#898a94;font-size:18px}.delete-row:hover{color:#f28e9e}
 .add-row{width:100%;padding:13px 0;border:0;background:transparent;color:#b9aaff;text-align:left;font-size:11px}
 .hidden{display:none!important}

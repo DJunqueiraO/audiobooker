@@ -138,7 +138,9 @@ register the voice, or bypass vendor activation. Use IVONA output subject to
 the license supplied with the voice.
 
 The pronunciation dictionary is saved as a JSON list of objects with
-`keyword`, `pronounce`, and `activated` properties. Enabled replacements are
+`keyword`, `pronounce`, `activated`, and `regex` properties. Set `regex` to
+`true` to treat `keyword` as a regular expression (for example, `\n` to match
+line breaks); set it to `false` for a literal phrase. Enabled replacements are
 applied to exported audio, leaving the editor text unchanged.
 
 ## Keyboard shortcuts

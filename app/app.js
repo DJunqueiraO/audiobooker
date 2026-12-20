@@ -602,8 +602,9 @@ function renderPronunciations() {
   $("#pronunciation-list").innerHTML = state.pronunciations.map((item, index) => `
     <div class="pron-row" data-index="${index}">
       <input type="checkbox" class="pron-active" aria-label="Enable pronunciation" ${item.activated ? "checked" : ""}>
-      <input type="text" class="pron-keyword" aria-label="Word or phrase" placeholder="Word or phrase" value="${escapeHtml(item.keyword)}">
-      <input type="text" class="pron-spoken" aria-label="Spoken as" placeholder="Spoken as" value="${escapeHtml(item.pronounce)}">
+      <input type="text" class="pron-keyword" aria-label="Word, phrase, or regex pattern" placeholder="Word, phrase, or pattern" value="${escapeHtml(item.keyword)}">
+      <input type="text" class="pron-spoken" aria-label="Spoken as" placeholder="Spoken as (blank removes match)" value="${escapeHtml(item.pronounce)}">
+      <label class="pron-regex-toggle"><input type="checkbox" class="pron-regex" aria-label="Use regular expression" ${item.regex ? "checked" : ""}> Regex</label>
       <button class="delete-row" title="Remove pronunciation" aria-label="Remove pronunciation">×</button>
     </div>`).join("");
 }
@@ -613,6 +614,7 @@ function readPronunciationsFromForm() {
     keyword: $(".pron-keyword", row).value,
     pronounce: $(".pron-spoken", row).value,
     activated: $(".pron-active", row).checked,
+    regex: $(".pron-regex", row).checked,
   }));
 }
 
@@ -1032,7 +1034,21 @@ function narrationTextWithSourceOffsets(sourceText) {
     const outputPoints = [];
     const outputBoundaries = [];
     let cursor = 0;
-    let searchFrom = 0;
+    const matches = [];
+    if (item.regex) {
+      const expression = new RegExp(item.keyword, "gu");
+      for (const match of textValue.matchAll(expression)) {
+        matches.push({ index: match.index, length: match[0].length });
+      }
+    } else {
+      let searchFrom = 0;
+      let matchIndex = textValue.indexOf(item.keyword, searchFrom);
+      while (matchIndex !== -1) {
+        matches.push({ index: matchIndex, length: item.keyword.length });
+        searchFrom = matchIndex + item.keyword.length;
+        matchIndex = textValue.indexOf(item.keyword, searchFrom);
+      }
+    }
     const appendOriginal = (start, end) => {
       if (!outputBoundaries.length) outputBoundaries.push(sourceBoundaries[start]);
       for (let index = start; index < end; index += 1) {
@@ -1040,10 +1056,10 @@ function narrationTextWithSourceOffsets(sourceText) {
         outputBoundaries.push(sourceBoundaries[index + 1]);
       }
     };
-    let matchIndex = textValue.indexOf(item.keyword, searchFrom);
-    while (matchIndex !== -1) {
-      const matchStart = codePointIndexAt(matchIndex);
-      const matchEnd = codePointIndexAt(matchIndex + item.keyword.length);
+    for (const match of matches) {
+      const matchStart = codePointIndexAt(match.index);
+      const matchEnd = codePointIndexAt(match.index + match.length);
+      if (matchStart < cursor) continue;
       appendOriginal(cursor, matchStart);
       const sourceStart = sourceBoundaries[matchStart];
       const sourceEnd = sourceBoundaries[matchEnd];
@@ -1056,8 +1072,6 @@ function narrationTextWithSourceOffsets(sourceText) {
       }
       if (!replacement.length) outputBoundaries[outputBoundaries.length - 1] = sourceEnd;
       cursor = matchEnd;
-      searchFrom = matchIndex + item.keyword.length;
-      matchIndex = textValue.indexOf(item.keyword, searchFrom);
     }
     appendOriginal(cursor, textPoints.length);
     if (!outputBoundaries.length) outputBoundaries.push(sourceBoundaries.at(-1));
@@ -1661,7 +1675,7 @@ $("#pause-insert").addEventListener("click", () => {
 });
 $("#add-pronunciation").addEventListener("click", () => {
   state.pronunciations = readPronunciationsFromForm();
-  state.pronunciations.push({ keyword: "", pronounce: "", activated: true });
+  state.pronunciations.push({ keyword: "", pronounce: "", activated: true, regex: false });
   renderPronunciations();
   $(".pron-keyword", $("#pronunciation-list").lastElementChild).focus();
   scheduleSessionPersist();
@@ -1677,7 +1691,7 @@ $("#pronunciation-list").addEventListener("click", (event) => {
 $("#toggle-all").addEventListener("click", () => {
   state.pronunciations = readPronunciationsFromForm();
   const turnOn = state.pronunciations.some((item) => !item.activated);
-  state.pronunciations = state.pronunciations.map((item) => ({ keyword: item.keyword, pronounce: item.pronounce, activated: turnOn }));
+  state.pronunciations = state.pronunciations.map((item) => ({ ...item, activated: turnOn }));
   renderPronunciations();
   scheduleSessionPersist();
 });

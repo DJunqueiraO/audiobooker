@@ -2217,20 +2217,34 @@ class DesktopApi:
 def _normalize_pronunciations(items: Any) -> list[dict[str, Any]]:
     if not isinstance(items, list):
         raise ValueError("Pronunciation data must be a JSON list.")
-    seen: set[str] = set()
+    seen: set[tuple[bool, str]] = set()
     clean_items = []
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("Each pronunciation entry must be an object.")
-        keyword = str(item.get("keyword", "")).strip()
-        pronounce = str(item.get("pronounce", "")).strip()
-        if not keyword or not pronounce:
-            raise ValueError("Each pronunciation needs both a word and a spoken form.")
-        if keyword in seen:
+        keyword = str(item.get("keyword", ""))
+        pronounce = str(item.get("pronounce", ""))
+        regex = item.get("regex", False)
+        if not keyword:
+            raise ValueError("Each pronunciation needs a word or pattern.")
+        if not isinstance(regex, bool):
+            raise ValueError("The pronunciation regex property must be true or false.")
+        if regex:
+            try:
+                re.compile(keyword)
+            except re.error as error:
+                raise ValueError(f'Invalid regular expression "{keyword}": {error}') from error
+        key = (regex, keyword)
+        if key in seen:
             raise ValueError(f'The pronunciation word "{keyword}" is duplicated.')
-        seen.add(keyword)
+        seen.add(key)
         clean_items.append(
-            {"keyword": keyword, "pronounce": pronounce, "activated": bool(item.get("activated", True))}
+            {
+                "keyword": keyword,
+                "pronounce": pronounce,
+                "activated": bool(item.get("activated", True)),
+                "regex": regex,
+            }
         )
     return clean_items
 

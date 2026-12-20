@@ -1,1 +1,20 @@
-[]
+[
+  {
+    "keyword": "interessam",
+    "pronounce": "interéssam",
+    "activated": true,
+    "regex": false
+  },
+  {
+    "keyword": "conceituai",
+    "pronounce": "conceitual",
+    "activated": true,
+    "regex": false
+  },
+  {
+    "keyword": "\\n",
+    "pronounce": " ",
+    "activated": true,
+    "regex": true
+  }
+]
