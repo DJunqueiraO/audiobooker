@@ -36,6 +36,9 @@ nav{display:grid;gap:5px}
 .file-icon{font-size:8px;color:#f28e9e;border:1px solid #663e49;border-radius:4px;padding:4px 5px;font-weight:700}
 .saved-dot{width:6px;height:6px}
 .toolbar-actions{display:flex;gap:5px}
+.section-range{align-self:center;color:#8f909a;font-size:10px;white-space:nowrap;margin:0 4px}
+.section-button{width:28px;height:28px;display:grid;place-items:center;padding:0;border-color:#34353e;background:#1a1b20;font-size:15px;font-weight:700}
+.section-button:disabled{opacity:.35;cursor:not-allowed}
 .icon-button{border:1px solid transparent;background:transparent;color:#a6a7b0;border-radius:6px;font-size:12px;padding:7px 9px}
 .icon-button:hover{border-color:var(--border);color:var(--text)}
 .icon-button span{margin-left:4px}
@@ -45,6 +48,7 @@ nav{display:grid;gap:5px}
 #editor:empty::before{content:attr(data-placeholder);color:#666872;pointer-events:none}
 #editor span[data-style-id]{font-family:inherit}
 #editor span[data-style-id]::selection{background:#554788}
+.page-divider{height:1px;width:100%;margin:1.55em 0;border-top:1px solid #34353d;user-select:none;pointer-events:none}
 .editor-footer{height:33px;padding:0 15px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #24252b;color:#777984;font-size:10px}
 .voice-card{margin-top:17px;padding:16px 18px;display:flex;align-items:center;gap:27px;background:var(--panel);border:1px solid var(--border);border-radius:10px}
 .voice-select{width:235px;flex-shrink:0}.voice-select label,.slider-control label{display:flex;justify-content:space-between;color:#92939d;font-size:10px;font-weight:600;letter-spacing:.45px;margin-bottom:9px}

@@ -6,11 +6,18 @@ const state = {
   pronunciations: [],
   undo: [],
   redo: [],
+  sectionUndo: new Map(),
+  sectionRedo: new Map(),
   lastValue: "",
-  pdfFilteredSnapshot: null,
   selectedStyles: new Set(),
   quickStyleIds: [],
   quickFilterSticky: false,
+  sectionIndex: 0,
+  sectionCount: 0,
+  totalPages: 0,
+  pagesPerSection: 100,
+  editedSections: new Set(),
+  hasEdits: false,
   cursors: [],
   previewPlaying: false,
 };
@@ -47,6 +54,7 @@ function recordUndo() {
   if (state.undo.length > 100) state.undo.shift();
   state.redo = [];
   state.lastValue = editorSnapshot();
+  state.hasEdits = true;
 }
 
 function updateWordCount() {
@@ -65,30 +73,165 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 }
 
-function renderStyledText(text, runs = []) {
+function renderStyledText(text, runs = [], pageBreaks = [], pageStart = 0) {
   editor.replaceChildren();
   let position = 0;
-  for (const run of runs) {
-    const start = Math.max(position, Number(run.start));
-    const end = Math.min(text.length, Number(run.end));
-    if (start > position) editor.append(document.createTextNode(text.slice(position, start)));
-    if (end <= start) continue;
-    const span = document.createElement("span");
-    span.dataset.styleId = run.id;
-    span.dataset.font = run.font;
-    span.dataset.size = String(run.size);
-    span.dataset.bold = String(Boolean(run.bold));
-    span.dataset.italic = String(Boolean(run.italic));
-    span.style.fontFamily = `"${String(run.font).replace(/["\\]/g, "")}", sans-serif`;
-    span.style.fontSize = `${Number(run.size)}pt`;
-    if (run.bold) span.style.fontWeight = "700";
-    if (run.italic) span.style.fontStyle = "italic";
-    span.textContent = text.slice(start, end);
-    editor.append(span);
+  const breaks = [...new Set(pageBreaks.map(Number).filter((offset) => offset > 0 && offset <= text.length))]
+    .sort((left, right) => left - right);
+  let runIndex = 0;
+  let breakIndex = 0;
+  while (position < text.length) {
+    if (breaks[breakIndex] === position) {
+      editor.append(createPageDivider(pageStart + breakIndex + 1));
+      breakIndex += 1;
+    }
+    while (runIndex < runs.length && Number(runs[runIndex].end) <= position) runIndex += 1;
+    const run = runs[runIndex];
+    let end = run && Number(run.start) <= position && Number(run.end) > position
+      ? Number(run.end)
+      : runIndex < runs.length && Number(run.start) > position ? Number(run.start) : text.length;
+    const nextBreak = breaks[breakIndex];
+    if (nextBreak !== undefined) end = Math.min(end, nextBreak);
+    end = Math.max(position + 1, Math.min(end, text.length));
+    const value = text.slice(position, end);
+    if (run && Number(run.start) <= position && Number(run.end) >= end) {
+      const span = document.createElement("span");
+      span.dataset.styleId = run.id;
+      span.dataset.font = run.font;
+      span.dataset.size = String(run.size);
+      span.dataset.bold = String(Boolean(run.bold));
+      span.dataset.italic = String(Boolean(run.italic));
+      span.style.fontFamily = `"${String(run.font).replace(/["\\]/g, "")}", sans-serif`;
+      span.style.fontSize = `${Number(run.size)}pt`;
+      if (run.bold) span.style.fontWeight = "700";
+      if (run.italic) span.style.fontStyle = "italic";
+      span.textContent = value;
+      editor.append(span);
+    } else {
+      editor.append(document.createTextNode(value));
+    }
     position = end;
   }
-  if (position < text.length) editor.append(document.createTextNode(text.slice(position)));
+  if (breaks[breakIndex] === text.length) {
+    editor.append(createPageDivider(pageStart + breakIndex + 1));
+  }
   if (!text.length) editor.append(document.createTextNode(""));
+}
+
+function createPageDivider(pageNumber) {
+  const marker = document.createElement("div");
+  marker.className = "page-divider";
+  marker.contentEditable = "false";
+  marker.dataset.pageDivider = "true";
+  marker.setAttribute("role", "separator");
+  marker.setAttribute("aria-label", `Page ${pageNumber} boundary`);
+  marker.title = `Page ${pageNumber} boundary`;
+  return marker;
+}
+
+function readEditorRuns() {
+  const runs = [];
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  let offset = 0;
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const parent = node.parentElement?.closest("span[data-style-id]");
+    if (parent && node.length) {
+      const run = {
+        start: offset,
+        end: offset + node.length,
+        id: parent.dataset.styleId,
+        font: parent.dataset.font,
+        size: Number(parent.dataset.size),
+        bold: parent.dataset.bold === "true",
+        italic: parent.dataset.italic === "true",
+      };
+      const previous = runs[runs.length - 1];
+      if (previous && previous.end === run.start && previous.id === run.id) previous.end = run.end;
+      else runs.push(run);
+    }
+    offset += node.length;
+  }
+  return runs;
+}
+
+function readEditorPageBreaks() {
+  const pageBreaks = [];
+  let offset = 0;
+  function visit(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      offset += node.length;
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.hasAttribute("data-page-divider")) {
+      pageBreaks.push(offset);
+      return;
+    }
+    node.childNodes.forEach(visit);
+  }
+  editor.childNodes.forEach(visit);
+  return pageBreaks;
+}
+
+async function syncCurrentSection() {
+  if (!state.totalPages) return;
+  await window.pywebview.api.update_section(
+    state.sectionIndex,
+    editorText(),
+    readEditorRuns(),
+    readEditorPageBreaks(),
+  );
+  if (state.hasEdits) state.editedSections.add(state.sectionIndex);
+  state.hasEdits = false;
+}
+
+function updateSectionControls() {
+  const previous = $("#section-previous");
+  const next = $("#section-next");
+  const range = $("#section-range");
+  const hasSections = state.sectionCount > 0;
+  previous.disabled = !hasSections || state.sectionIndex === 0;
+  next.disabled = !hasSections || state.sectionIndex >= state.sectionCount - 1;
+  range.textContent = hasSections
+    ? `Pages ${state.sectionIndex * state.pagesPerSection + 1}–${Math.min((state.sectionIndex + 1) * state.pagesPerSection, state.totalPages)} of ${state.totalPages}`
+    : "No PDF loaded";
+}
+
+async function loadSection(sectionIndex) {
+  if (sectionIndex < 0 || sectionIndex >= state.sectionCount || sectionIndex === state.sectionIndex) return;
+  try {
+    await syncCurrentSection();
+    const result = await window.pywebview.api.get_section(sectionIndex);
+    showSection(result);
+  } catch (error) {
+    notify(error.message || String(error), true);
+  }
+}
+
+function showSection(result) {
+  const sectionChanged = state.totalPages && result.sectionIndex !== state.sectionIndex;
+  if (sectionChanged) {
+    state.sectionUndo.set(state.sectionIndex, state.undo);
+    state.sectionRedo.set(state.sectionIndex, state.redo);
+    state.undo = state.sectionUndo.get(result.sectionIndex) || [];
+    state.redo = state.sectionRedo.get(result.sectionIndex) || [];
+  }
+  state.sectionIndex = result.sectionIndex;
+  state.sectionCount = result.sectionCount;
+  state.totalPages = result.totalPages;
+  state.pagesPerSection = result.pagesPerSection;
+  state.quickStyleIds = [];
+  state.quickFilterSticky = false;
+  renderStyledText(result.text, result.runs, result.pageBreaks, result.pageStart);
+  state.lastValue = editorSnapshot();
+  state.hasEdits = false;
+  state.cursors = [];
+  updateCursorStatus();
+  updateSectionControls();
+  setSelection(0);
+  updateWordCount();
+  updateFontStatus();
 }
 
 function pointAtOffset(offset) {
@@ -142,6 +285,8 @@ function setSelection(start, end = start) {
 }
 
 function replaceTextRange(start, end, replacement) {
+  const previousBreaks = readEditorPageBreaks();
+  editor.querySelectorAll("[data-page-divider]").forEach((marker) => marker.remove());
   const first = pointAtOffset(start);
   const last = pointAtOffset(end);
   const range = document.createRange();
@@ -156,6 +301,19 @@ function replaceTextRange(start, end, replacement) {
   const selection = window.getSelection();
   selection.removeAllRanges();
   selection.addRange(caret);
+  const shift = replacement.length - (end - start);
+  const updatedBreaks = previousBreaks.map((offset) => {
+    if (offset <= start) return offset;
+    if (offset >= end) return offset + shift;
+    return start + replacement.length;
+  });
+  updatedBreaks.forEach((offset, index) => {
+    const point = pointAtOffset(offset);
+    const markerRange = document.createRange();
+    markerRange.setStart(point.node, point.offset);
+    markerRange.collapse(true);
+    markerRange.insertNode(createPageDivider(state.sectionIndex * state.pagesPerSection + index + 1));
+  });
 }
 
 function updateFontStatus(buttonStyleIds = null) {
@@ -275,18 +433,17 @@ async function openPdf() {
     state.quickStyleIds = [];
     state.quickFilterSticky = false;
     $("#style-mode").value = "exclude";
-    renderStyledText(result.text, result.runs);
     state.undo = [];
     state.redo = [];
-    state.lastValue = editorSnapshot();
-    state.pdfFilteredSnapshot = state.lastValue;
-    state.cursors = [];
-    updateCursorStatus();
-    setSelection(0);
+    state.sectionUndo.clear();
+    state.sectionRedo.clear();
+    state.editedSections.clear();
+    state.hasEdits = false;
+    showSection(result);
     $("#file-name").textContent = result.name;
+    $("#file-icon").textContent = "PDF";
+    $("#file-icon").classList.remove("text-file");
     renderStyles();
-    updateWordCount();
-    updateFontStatus();
     notify(`Loaded ${result.name}`);
     navigate("editor");
   } catch (error) {
@@ -295,20 +452,24 @@ async function openPdf() {
 }
 
 async function applyFilters(quickStyleIds = null) {
+  if ((state.editedSections.size || state.hasEdits)
+      && !window.confirm("Applying filters reloads the full PDF and discards editor changes made in all sections. Continue?")) {
+    return false;
+  }
   if (quickStyleIds === null) {
     state.quickStyleIds = [];
     state.quickFilterSticky = false;
   }
   try {
-    const result = await window.pywebview.api.apply_filters(filterOptions());
-    recordUndo();
-    renderStyledText(result.text, result.runs);
-    state.lastValue = editorSnapshot();
-    state.pdfFilteredSnapshot = state.lastValue;
-    state.cursors = [];
-    updateCursorStatus();
-    setSelection(0);
-    updateWordCount();
+    await syncCurrentSection();
+    const result = await window.pywebview.api.apply_filters(filterOptions(), state.sectionIndex);
+    state.editedSections.clear();
+    state.sectionUndo.clear();
+    state.sectionRedo.clear();
+    state.undo = [];
+    state.redo = [];
+    state.hasEdits = false;
+    showSection(result);
     updateFontStatus(quickStyleIds);
     navigate("editor");
     notify("PDF filters applied.");
@@ -330,10 +491,6 @@ async function toggleCurrentStyleFilter() {
   }).map((span) => span.dataset.styleId))];
   const ids = state.quickFilterSticky && state.quickStyleIds.length ? state.quickStyleIds : selectedIds;
   if (!ids.length || !state.styles.length) return;
-  if (state.pdfFilteredSnapshot !== null && editorSnapshot() !== state.pdfFilteredSnapshot
-      && !window.confirm("Applying this font filter reloads the text from the source PDF and replaces the current editor contents. Continue?")) {
-    return;
-  }
   const enableFilter = !ids.every((id) => state.selectedStyles.has(id));
   if (enableFilter && $("#style-mode").value === "include") {
     state.selectedStyles.clear();
@@ -364,33 +521,72 @@ function setFindPanel(replace) {
   $("#find-input").select();
 }
 
-function findMatches() {
+async function findMatches() {
   const query = $("#find-input").value;
   if (!query) return [];
   try {
+    if (state.totalPages) {
+      const result = await window.pywebview.api.find_document(query, $("#regex-toggle").checked);
+      return result.matches;
+    }
     const expression = $("#regex-toggle").checked ? new RegExp(query, "g") : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
-    return [...editorText().matchAll(expression)].map((match) => ({ start: match.index, end: match.index + match[0].length, text: match[0] }));
+    return [...editorText().matchAll(expression)].map((match) => ({ sectionIndex: state.sectionIndex, start: match.index, end: match.index + match[0].length, text: match[0] }));
   } catch (error) {
     $("#find-status").textContent = `Invalid regular expression: ${error.message}`;
     return null;
   }
 }
 
-function findNext() {
-  const matches = findMatches();
+async function findNext() {
+  const matches = await findMatches();
   if (matches === null) return;
   const { end } = selectionOffsets();
-  const next = matches.find((match) => match.start >= end) || matches[0];
-  $("#find-status").textContent = matches.length ? `${matches.length} match${matches.length === 1 ? "" : "es"}` : "No matches";
-  if (next) setSelection(next.start, next.end);
+  const next = matches.find((match) => match.sectionIndex === state.sectionIndex && match.start >= end)
+    || matches.find((match) => match.sectionIndex > state.sectionIndex)
+    || matches[0];
+  $("#find-status").textContent = matches.length
+    ? `${matches.length} match${matches.length === 1 ? "" : "es"} across document`
+    : "No matches";
+  if (next) {
+    if (next.sectionIndex !== state.sectionIndex) await loadSection(next.sectionIndex);
+    setSelection(next.start, next.end);
+    updateFontStatus();
+  }
 }
 
-function replaceCurrent() {
-  const matches = findMatches();
+async function replaceCurrent() {
+  const matches = await findMatches();
   if (matches === null) return;
   const selection = selectionOffsets();
-  const match = matches.find((item) => item.start === selection.start && item.end === selection.end);
+  const match = matches.find((item) =>
+    item.sectionIndex === state.sectionIndex && item.start === selection.start && item.end === selection.end,
+  );
   if (!match) return findNext();
+  if (state.totalPages) {
+    try {
+      await syncCurrentSection();
+      const result = await window.pywebview.api.replace_document(
+        $("#find-input").value,
+        $("#replace-input").value,
+        $("#regex-toggle").checked,
+        state.sectionIndex,
+        match.start,
+      );
+      result.sections.forEach((sectionIndex) => state.editedSections.add(sectionIndex));
+      result.sections.forEach((sectionIndex) => {
+        state.sectionUndo.delete(sectionIndex);
+        state.sectionRedo.delete(sectionIndex);
+      });
+      state.undo = [];
+      state.redo = [];
+      showSection(await window.pywebview.api.get_section(state.sectionIndex));
+      setSelection(result.start, result.end);
+      $("#find-status").textContent = "Replaced one match";
+    } catch (error) {
+      notify(error.message || String(error), true);
+    }
+    return;
+  }
   recordUndo();
   const replacement = $("#replace-input").value;
   replaceTextRange(match.start, match.end, replacement);
@@ -400,11 +596,33 @@ function replaceCurrent() {
   $("#find-status").textContent = "Replaced one match";
 }
 
-function replaceEveryMatch() {
-  const matches = findMatches();
+async function replaceEveryMatch() {
+  const matches = await findMatches();
   if (matches === null) return;
   const query = $("#find-input").value;
   if (!query) return;
+  if (state.totalPages) {
+    try {
+      await syncCurrentSection();
+      const result = await window.pywebview.api.replace_document(
+        query,
+        $("#replace-input").value,
+        $("#regex-toggle").checked,
+      );
+      result.sections.forEach((sectionIndex) => state.editedSections.add(sectionIndex));
+      result.sections.forEach((sectionIndex) => {
+        state.sectionUndo.delete(sectionIndex);
+        state.sectionRedo.delete(sectionIndex);
+      });
+      state.undo = [];
+      state.redo = [];
+      if (result.count) showSection(await window.pywebview.api.get_section(state.sectionIndex));
+      $("#find-status").textContent = `Replaced ${result.count} match${result.count === 1 ? "" : "es"} across document`;
+    } catch (error) {
+      $("#find-status").textContent = error.message || String(error);
+    }
+    return;
+  }
   try {
     const expression = $("#regex-toggle").checked ? new RegExp(query, "gm") : new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
     const replacement = $("#replace-input").value;
@@ -424,26 +642,31 @@ function replaceEveryMatch() {
 
 async function saveText(suggestedName = "filtered-text.txt", saveAs = false) {
   try {
-    const result = await window.pywebview.api.save_text(editorText(), suggestedName, saveAs);
+    await syncCurrentSection();
+    const result = await window.pywebview.api.save_text(
+      state.totalPages ? null : editorText(),
+      suggestedName,
+      saveAs,
+    );
     if (!result.cancelled) notify(`Text saved to ${result.path}`);
   } catch (error) {
     notify(error.message || String(error), true);
   }
 }
 
-function narrationText() {
-  let text = editorText();
+function narrationText(sourceText) {
+  let text = sourceText;
   for (const item of readPronunciationsFromForm()) {
     if (item.activated && item.keyword) text = text.split(item.keyword).join(item.pronounce);
   }
   return text;
 }
 
-function narrationSettings() {
+function narrationSettings(sourceText) {
   const selected = $("#voice-select");
   if (!selected.value) throw new Error("Select an available narrator voice.");
   return {
-    text: narrationText(),
+    text: narrationText(sourceText),
     voice: selected.value,
     rate: Math.round(200 * Number($("#rate-slider").value)),
     pitch: Number($("#pitch-slider").value),
@@ -451,9 +674,13 @@ function narrationSettings() {
 }
 
 async function exportAudio() {
-  if (!editorText().trim()) return notify("Add or load text before exporting audio.", true);
   try {
-    const settings = narrationSettings();
+    await syncCurrentSection();
+    const text = state.totalPages
+      ? (await window.pywebview.api.get_document_text()).text
+      : editorText();
+    if (!text.trim()) return notify("Add or load text before exporting audio.", true);
+    const settings = narrationSettings(text);
     const result = await window.pywebview.api.save_audio(settings.text, settings.voice, settings.rate, settings.pitch);
     if (!result.cancelled) notify(`MP3 saved to ${result.path}`);
   } catch (error) {
@@ -472,9 +699,13 @@ async function togglePreview() {
     }
     return;
   }
-  if (!editorText().trim()) return notify("Add or load text before playing a preview.", true);
   try {
-    const settings = narrationSettings();
+    await syncCurrentSection();
+    const text = state.totalPages
+      ? (await window.pywebview.api.get_document_text()).text
+      : editorText();
+    if (!text.trim()) return notify("Add or load text before playing a preview.", true);
+    const settings = narrationSettings(text);
     await window.pywebview.api.preview_audio(settings.text, settings.voice, settings.rate, settings.pitch);
     state.previewPlaying = true;
     updatePreviewButton();
@@ -545,6 +776,8 @@ document.querySelectorAll("[data-back]").forEach((button) => button.addEventList
 $("#open-pdf").addEventListener("click", openPdf);
 $("#filters-open-pdf").addEventListener("click", openPdf);
 $("#apply-filters").addEventListener("click", applyFilters);
+$("#section-previous").addEventListener("click", () => loadSection(state.sectionIndex - 1));
+$("#section-next").addEventListener("click", () => loadSection(state.sectionIndex + 1));
 $("#filter-current-style").addEventListener("click", toggleCurrentStyleFilter);
 $("#style-list").addEventListener("change", (event) => {
   const checkbox = event.target.closest(".style-checkbox");
@@ -603,6 +836,7 @@ $("#save-pronunciations").addEventListener("click", async () => {
 $("#pronunciation-list").addEventListener("input", () => { state.pronunciations = readPronunciationsFromForm(); });
 editor.addEventListener("input", () => {
   remember();
+  state.hasEdits = true;
   state.cursors = [];
   updateCursorStatus();
   updateWordCount();
@@ -674,7 +908,7 @@ editor.addEventListener("paste", (event) => {
 document.addEventListener("selectionchange", () => {
   if (editor.contains(document.activeElement) || document.activeElement === editor) updateFontStatus();
 });
-document.addEventListener("keydown", (event) => {
+document.addEventListener("keydown", async (event) => {
   const key = event.key.toLowerCase();
   if (document.activeElement === editor && state.cursors.length && !event.ctrlKey && !event.metaKey && ["arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"].includes(key)) {
     event.preventDefault();
@@ -701,6 +935,21 @@ document.addEventListener("keydown", (event) => {
       updateCursorStatus();
       updateWordCount();
       updateFontStatus();
+    } else if (state.totalPages) {
+      try {
+        await syncCurrentSection();
+        const result = await window.pywebview.api[key === "z" ? "undo_document_change" : "redo_document_change"]();
+        if (result.changed) {
+          state.editedSections = new Set(result.editedSections);
+          state.sectionUndo.delete(state.sectionIndex);
+          state.sectionRedo.delete(state.sectionIndex);
+          state.undo = [];
+          state.redo = [];
+          showSection(await window.pywebview.api.get_section(state.sectionIndex));
+        }
+      } catch (error) {
+        notify(error.message || String(error), true);
+      }
     }
   }
 });

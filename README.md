@@ -40,14 +40,18 @@ The application stores its pronunciation dictionary in
 Choose **Open PDF** to extract text and discover the document's font families
 and sizes. In **Filters**, trim a configurable number of PDF points from the
 top or bottom of every page. Select styles to remove, or switch to **Keep only
-selected styles**. Applying filters replaces the editor contents; subsequent
-editor changes are independent of the extracted PDF.
+selected styles**. For large books, the editor displays up to 100 pages at a
+time. Use the up/down arrows beside Find, Replace, and Pause to move between
+sections. Page boundaries are marked with subtle dividers. Navigation keeps
+edits in every section; filters, Find/Replace, TXT saves, and narration operate
+on the full document. Applying filters reloads the full PDF and asks before
+discarding edits.
 
 Use the editor's Find and Replace controls for literal searches, or enable
-**Regex** for regular-expression search. **Replace all** applies the expression
-to the whole editor. Press `Alt` and click in the editor to add a cursor;
-typing and backspace/delete operate at each cursor. Standard text-area
-selection, copy, and paste behavior is retained.
+**Regex** for regular-expression search. Find and Replace All search the full
+PDF, including sections not currently visible in the editor. Press `Alt` and
+click in the editor to add a cursor; typing and backspace/delete operate at
+each cursor. Standard selection, copy, and paste behavior is retained.
 
 ## Narration and exports
 

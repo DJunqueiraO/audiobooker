@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ WEB_ROOT = APP_ROOT / "app"
 DATA_ROOT = APP_ROOT / "data"
 PRONUNCIATIONS_PATH = DATA_ROOT / "pronunciations.json"
 PAUSE_PATTERN = re.compile(r"\[PAUSE:\s*(\d+(?:\.\d+)?)\s*\]", re.IGNORECASE)
+PAGES_PER_SECTION = 100
 
 
 def _read_pronunciations() -> list[dict[str, Any]]:
@@ -31,6 +33,25 @@ def _read_pronunciations() -> list[dict[str, Any]]:
     if not isinstance(data, list):
         raise ValueError("Pronunciation data must be a JSON list.")
     return data
+
+
+def _expand_replacement(replacement: str, match: re.Match[str]) -> str:
+    def expand(token: re.Match[str]) -> str:
+        value = token.group(1)
+        if value == "$":
+            return "$"
+        if value == "&":
+            return match.group(0)
+        if value == "`":
+            return match.string[: match.start()]
+        if value == "'":
+            return match.string[match.end() :]
+        try:
+            return match.group(int(value)) or ""
+        except IndexError:
+            return token.group(0)
+
+    return re.sub(r"\$(\$|&|`|'|[1-9][0-9]?)", expand, replacement)
 
 
 def _registered_voices() -> list[dict[str, str]]:
@@ -120,6 +141,8 @@ def filter_pdf_document(
     pages: list[dict[str, Any]],
     styles: list[dict[str, Any]],
     options: dict[str, Any],
+    start_page: int = 0,
+    page_count: int | None = None,
 ) -> dict[str, Any]:
     selected_styles = set(options.get("selectedStyles", []))
     include_only = options.get("styleMode") == "include"
@@ -131,8 +154,10 @@ def filter_pdf_document(
         if (style["id"] in selected_styles) != include_only
     }
 
+    page_start = max(0, min(start_page, len(pages)))
+    page_stop = len(pages) if page_count is None else min(len(pages), page_start + max(0, page_count))
     extracted_pages: list[list[dict[str, Any] | None]] = []
-    for page in pages:
+    for page in pages[page_start:page_stop]:
         height = float(page["height"])
         visible: list[dict[str, Any]] = []
         for char in page["chars"]:
@@ -171,10 +196,19 @@ def filter_pdf_document(
             extracted_pages.append(page_output)
 
     output: list[dict[str, Any] | None] = []
+    page_breaks: list[int] = []
+    output_offset = 0
     for page in extracted_pages:
         if output:
             output.extend([None, None])
+            output_offset += 2
         output.extend(page)
+        output_offset += sum(
+            1 if char is None else len(str(char["text"]))
+            for char in page
+        )
+        if page is not extracted_pages[-1]:
+            page_breaks.append(output_offset)
     text_parts: list[str] = []
     runs: list[dict[str, Any]] = []
     offset = 0
@@ -200,7 +234,15 @@ def filter_pdf_document(
         else:
             runs.append({"start": offset, "end": offset + len(value), **style})
         offset += len(value)
-    return {"text": "".join(text_parts), "runs": runs}
+    return {
+        "text": "".join(text_parts),
+        "runs": runs,
+        "pageBreaks": page_breaks,
+        "pageStart": page_start,
+        "pageEnd": page_stop,
+        "totalPages": len(pages),
+        "pagesPerSection": PAGES_PER_SECTION,
+    }
 
 
 def filter_pdf_text(
@@ -302,6 +344,10 @@ class DesktopApi:
         self.styles: list[dict[str, Any]] = []
         self.saved_text_path: Path | None = None
         self.preview_process: subprocess.Popen[bytes] | None = None
+        self.filter_options: dict[str, Any] = {}
+        self.section_edits: dict[int, dict[str, Any]] = {}
+        self.document_undo: list[dict[int, dict[str, Any]]] = []
+        self.document_redo: list[dict[int, dict[str, Any]]] = []
 
     def initialize(self) -> dict[str, Any]:
         voices, voice_error = _combine_voice_options()
@@ -331,7 +377,11 @@ class DesktopApi:
             return {"cancelled": True}
         self.pages, self.styles = extract_pdf(str(files[0]))
         self.saved_text_path = None
-        document = filter_pdf_document(self.pages, self.styles, {})
+        self.filter_options = {}
+        self.section_edits.clear()
+        self.document_undo.clear()
+        self.document_redo.clear()
+        document = self.get_section(0)
         return {
             "cancelled": False,
             "name": Path(files[0]).name,
@@ -339,16 +389,234 @@ class DesktopApi:
             "styles": self.styles,
         }
 
-    def apply_filters(self, options: dict[str, Any]) -> dict[str, Any]:
+    def _section_bounds(self, section_index: int) -> tuple[int, int]:
+        if not self.pages:
+            raise ValueError("Open a PDF before loading a section.")
+        if section_index < 0:
+            raise ValueError("Section index cannot be negative.")
+        start_page = section_index * PAGES_PER_SECTION
+        if start_page >= len(self.pages):
+            raise ValueError("The requested section is outside the PDF.")
+        return start_page, min(PAGES_PER_SECTION, len(self.pages) - start_page)
+
+    def get_section(self, section_index: int) -> dict[str, Any]:
+        start_page, page_count = self._section_bounds(section_index)
+        document = self.section_edits.get(section_index)
+        if document is None:
+            document = filter_pdf_document(
+                self.pages,
+                self.styles,
+                self.filter_options,
+                start_page,
+                page_count,
+            )
+        return {
+            **document,
+            "sectionIndex": section_index,
+            "sectionCount": (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION,
+        }
+
+    def update_section(
+        self,
+        section_index: int,
+        text: str,
+        runs: list[dict[str, Any]],
+        page_breaks: list[int],
+    ) -> dict[str, bool]:
+        start_page, page_count = self._section_bounds(section_index)
+        page_end = start_page + page_count
+        previous_document = self.get_section(section_index)
+        if (
+            previous_document["text"] != text
+            or previous_document["runs"] != runs
+            or previous_document["pageBreaks"] != page_breaks
+        ):
+            self.document_redo.clear()
+        valid_runs = [
+            run for run in runs
+            if isinstance(run, dict)
+            and 0 <= int(run.get("start", -1)) < int(run.get("end", -1)) <= len(text)
+            and start_page <= int(run.get("page", start_page)) < page_end
+        ]
+        self.section_edits[section_index] = {
+            "text": text,
+            "runs": valid_runs,
+            "pageBreaks": sorted(
+                {int(offset) for offset in page_breaks if isinstance(offset, int) and 0 < offset < len(text)}
+            ),
+            "pageStart": start_page,
+            "pageEnd": page_end,
+            "totalPages": len(self.pages),
+            "pagesPerSection": PAGES_PER_SECTION,
+        }
+        return {"saved": True}
+
+    def apply_filters(self, options: dict[str, Any], section_index: int = 0) -> dict[str, Any]:
         if not self.pages:
             raise ValueError("Open a PDF before applying filters.")
-        return filter_pdf_document(self.pages, self.styles, options)
+        self._section_bounds(section_index)
+        self.filter_options = options
+        self.section_edits.clear()
+        self.document_undo.clear()
+        self.document_redo.clear()
+        return self.get_section(section_index)
+
+    def get_document_text(self) -> dict[str, str]:
+        if not self.pages:
+            raise ValueError("Open a PDF before saving or narrating a document.")
+        sections = []
+        section_count = (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION
+        for section_index in range(section_count):
+            sections.append(self.get_section(section_index)["text"])
+        return {"text": "\n\n".join(text for text in sections if text)}
+
+    def find_document(self, query: str, regex: bool = False) -> dict[str, Any]:
+        if not query:
+            return {"matches": []}
+        expression = re.compile(query if regex else re.escape(query), re.MULTILINE)
+        matches = []
+        section_count = (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION
+        if not self.pages:
+            return {"matches": []}
+        for section_index in range(section_count):
+            text = self.get_section(section_index)["text"]
+            matches.extend(
+                {
+                    "sectionIndex": section_index,
+                    "start": match.start(),
+                    "end": match.end(),
+                    "text": match.group(0),
+                }
+                for match in expression.finditer(text)
+            )
+        return {"matches": matches}
+
+    def replace_document(
+        self,
+        query: str,
+        replacement: str,
+        regex: bool = False,
+        section_index: int | None = None,
+        match_start: int | None = None,
+    ) -> dict[str, Any]:
+        if not self.pages:
+            raise ValueError("Open a PDF before replacing text across the document.")
+        if not query:
+            return {"count": 0, "sections": [], "start": 0, "end": 0}
+        expression = re.compile(query if regex else re.escape(query), re.MULTILINE)
+        previous_edits = copy.deepcopy(self.section_edits)
+        total_replaced = 0
+        section_count = (len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION
+        indices = [section_index] if section_index is not None else range(section_count)
+        changed_sections: list[int] = []
+        replaced_range: tuple[int, int] | None = None
+        for current_index in indices:
+            document = self.get_section(current_index)
+            text = document["text"]
+            matches = list(expression.finditer(text))
+            if match_start is not None and current_index == section_index:
+                matches = [match for match in matches if match.start() == match_start][:1]
+            if not matches:
+                continue
+            old_runs = document["runs"]
+            old_breaks = document["pageBreaks"]
+            output_parts = []
+            output_runs = []
+            output_breaks = []
+            source_position = 0
+            output_position = 0
+
+            def append_original(start: int, end: int) -> None:
+                nonlocal output_position
+                if end <= start:
+                    return
+                output_parts.append(text[start:end])
+                for run in old_runs:
+                    run_start = max(start, int(run["start"]))
+                    run_end = min(end, int(run["end"]))
+                    if run_end <= run_start:
+                        continue
+                    adjusted = {**run, "start": output_position + run_start - start, "end": output_position + run_end - start}
+                    if output_runs and output_runs[-1]["end"] == adjusted["start"] and output_runs[-1]["id"] == adjusted["id"]:
+                        output_runs[-1]["end"] = adjusted["end"]
+                    else:
+                        output_runs.append(adjusted)
+                output_position += end - start
+
+            for match in matches:
+                append_original(source_position, match.start())
+                original_breaks = [offset for offset in old_breaks if source_position <= offset <= match.start()]
+                output_breaks.extend(output_position - (match.start() - offset) for offset in original_breaks)
+                replacement_text = _expand_replacement(replacement, match)
+                style = next(
+                    (run for run in old_runs if int(run["start"]) <= match.start() < int(run["end"])),
+                    None,
+                )
+                if replacement_text:
+                    output_parts.append(replacement_text)
+                    if style:
+                        output_runs.append(
+                            {
+                                **style,
+                                "start": output_position,
+                                "end": output_position + len(replacement_text),
+                            }
+                        )
+                    output_position += len(replacement_text)
+                output_breaks.extend(
+                    output_position
+                    for offset in old_breaks
+                    if match.start() < offset < match.end()
+                )
+                source_position = match.end()
+                total_replaced += 1
+            append_original(source_position, len(text))
+            delta = output_position - len(text)
+            output_breaks.extend(offset + delta for offset in old_breaks if offset >= source_position)
+            self.section_edits[current_index] = {
+                **document,
+                "text": "".join(output_parts),
+                "runs": output_runs,
+                "pageBreaks": sorted(set(output_breaks)),
+            }
+            changed_sections.append(current_index)
+            if current_index == section_index and matches:
+                first_match = matches[0]
+                replaced_range = (
+                    first_match.start(),
+                    first_match.start() + len(_expand_replacement(replacement, first_match)),
+                )
+        if total_replaced:
+            self.document_undo.append(previous_edits)
+            self.document_redo.clear()
+        return {
+            "count": total_replaced,
+            "sections": changed_sections,
+            "start": replaced_range[0] if replaced_range else 0,
+            "end": replaced_range[1] if replaced_range else 0,
+        }
+
+    def undo_document_change(self) -> dict[str, Any]:
+        if not self.document_undo:
+            return {"changed": False, "editedSections": sorted(self.section_edits)}
+        self.document_redo.append(copy.deepcopy(self.section_edits))
+        self.section_edits = self.document_undo.pop()
+        return {"changed": True, "editedSections": sorted(self.section_edits)}
+
+    def redo_document_change(self) -> dict[str, Any]:
+        if not self.document_redo:
+            return {"changed": False, "editedSections": sorted(self.section_edits)}
+        self.document_undo.append(copy.deepcopy(self.section_edits))
+        self.section_edits = self.document_redo.pop()
+        return {"changed": True, "editedSections": sorted(self.section_edits)}
 
     def save_text(
-        self, text: str, suggested_name: str = "filtered-text.txt", save_as: bool = False
+        self, text: str | None = None, suggested_name: str = "filtered-text.txt", save_as: bool = False
     ) -> dict[str, Any]:
         if not self.window:
             raise RuntimeError("The application window is not ready.")
+        if text is None:
+            text = self.get_document_text()["text"]
         path = None if save_as else self.saved_text_path
         if path is None:
             path = self.window.create_file_dialog(

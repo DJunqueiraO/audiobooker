@@ -36,11 +36,14 @@
 
       <section class="page active" id="page-editor">
         <div class="editor-toolbar">
-          <div class="file-label"><span class="file-icon">PDF</span><span id="file-name">Untitled document</span><span class="saved-dot"></span></div>
+          <div class="file-label"><span class="file-icon" id="file-icon">PDF</span><span id="file-name">Untitled document</span><span class="saved-dot"></span></div>
           <div class="toolbar-actions">
             <button class="icon-button" id="find-toggle" title="Find (Ctrl+F)">⌕ <span>Find</span></button>
             <button class="icon-button" id="replace-toggle" title="Replace (Ctrl+H)">↔ <span>Replace</span></button>
             <button class="icon-button" id="pause-insert" title="Insert pause marker">Ⅱ <span>Pause</span></button>
+            <span class="section-range" id="section-range">No PDF loaded</span>
+            <button class="icon-button section-button" id="section-previous" title="Previous 100 pages" aria-label="Previous 100 pages" disabled>↑</button>
+            <button class="icon-button section-button" id="section-next" title="Next 100 pages" aria-label="Next 100 pages" disabled>↓</button>
           </div>
         </div>
         <div class="find-panel hidden" id="find-panel">
