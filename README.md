@@ -8,6 +8,7 @@ native webview. No Flet components or web service are used.
 
 - Python 3.10 or newer
 - FFmpeg available on `PATH` to export MP3 files
+- FFplay (distributed with FFmpeg), or macOS `afplay`, for in-app audio preview
 - A system speech engine and at least one installed voice
 - A desktop webview runtime. On Windows, install the WebView2 Runtime. On
   Linux, install Qt 6 libraries; on macOS, the native WebKit runtime is used.
@@ -51,11 +52,19 @@ selection, copy, and paste behavior is retained.
 ## Narration and exports
 
 Choose an installed narrator voice and adjust the speed and pitch before
-exporting an MP3. MP3 export requires FFmpeg. Voice speed is set in the speech
-engine; pitch is adjusted by FFmpeg. Pause markers such as `[PAUSE: 0.1]` insert
-silence of the requested duration in seconds.
+playing a preview or exporting an MP3. Preview playback uses FFplay (or
+`afplay` on macOS) and does not ask for an export location. MP3 export requires
+FFmpeg. Voice speed is set in the speech engine; pitch is adjusted by FFmpeg.
+Pause markers such as `[PAUSE: 0.1]` insert silence of the requested duration
+in seconds.
 
-The `voices/` directory is scanned for bundled SAPI voice DLL names so those
+When PDF text is loaded, the editor preserves extracted font family, size, and
+bold/italic hints as editable rich-text runs where the local webview has a
+matching font available. Selecting text or placing the caret displays the
+corresponding PDF font style. Inserted text generally inherits the surrounding
+style; the PDF's embedded font data itself is not installed or embedded.
+
+The `voices` directory is scanned for bundled SAPI voice DLL names so those
 voices can be shown alongside system voices. A DLL cannot be loaded as a
 portable speech engine by itself: bundled Windows voices must be installed and
 registered with SAPI by their vendor before they can synthesize speech. Such

@@ -24,3 +24,7 @@ Narrador de texto:
 
 - Deve ser possível também adicionar ao texto marcadores de pausa, como [PAUSE: <time>], onde <time> é o tempo em segundos que o narrador deve pausar antes de continuar a leitura do texto(também deve aceitar frações de segundo como 0.1).
 
+
+
+
+Ajustes: 1. coloque o botão export mp3 ao lado de save as text, 2. adicione antes de export mp3 um botão play para tocar o texto sem exportar para fins de teste, 3. no lugar onde voce colocou "Your filtered text is ready to ..." coloque um label que em tempo real, a cada seleção do cursor no texto filtrado, diz qual é o font style do texto que estou selecionando, para que em filters, eu saiba qual texto eu quero filtrar. 4. Faça com que o texto dentro do texto filtrado, na medida do possível, use a fonte, tamanho e estilo originais, para facilitar edição

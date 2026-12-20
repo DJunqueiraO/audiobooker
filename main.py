@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import wave
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,8 @@ def extract_pdf(path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                         "text": char.get("text", ""),
                         "font": font,
                         "size": size,
+                        "bold": bool(re.search(r"bold|black|demi|semibold", font, re.I)),
+                        "italic": bool(re.search(r"italic|oblique", font, re.I)),
                         "top": float(char.get("top", 0)),
                         "bottom": float(char.get("bottom", 0)),
                         "x0": float(char.get("x0", 0)),
@@ -113,11 +116,11 @@ def extract_pdf(path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return pages, style_list
 
 
-def filter_pdf_text(
+def filter_pdf_document(
     pages: list[dict[str, Any]],
     styles: list[dict[str, Any]],
     options: dict[str, Any],
-) -> str:
+) -> dict[str, Any]:
     selected_styles = set(options.get("selectedStyles", []))
     include_only = options.get("styleMode") == "include"
     header = max(0.0, float(options.get("headerHeight", 0) or 0))
@@ -128,7 +131,7 @@ def filter_pdf_text(
         if (style["id"] in selected_styles) != include_only
     }
 
-    extracted_pages: list[str] = []
+    extracted_pages: list[list[dict[str, Any] | None]] = []
     for page in pages:
         height = float(page["height"])
         visible: list[dict[str, Any]] = []
@@ -139,24 +142,73 @@ def filter_pdf_text(
             if char["top"] < header or char["bottom"] > height - footer:
                 continue
             visible.append(char)
-        visible.sort(key=lambda char: (round(char["top"], 1), char["x0"]))
+        visible.sort(key=lambda char: (round(char["bottom"], 1), char["x0"]))
 
         lines: list[list[dict[str, Any]]] = []
         for char in visible:
-            if not lines or abs(lines[-1][0]["top"] - char["top"]) > 2.0:
+            if not lines or abs(lines[-1][0]["bottom"] - char["bottom"]) > 3.0:
                 lines.append([char])
             else:
                 lines[-1].append(char)
-        page_lines = []
+        page_lines: list[list[dict[str, Any]]] = []
         for line in lines:
             line.sort(key=lambda char: char["x0"])
-            text = "".join(char["text"] for char in line).rstrip()
-            if text.endswith("-") and page_lines:
-                page_lines[-1] = page_lines[-1].rstrip("-") + text[:-1]
-            elif text:
-                page_lines.append(text)
-        extracted_pages.append("\n".join(page_lines))
-    return "\n\n".join(page for page in extracted_pages if page)
+            while line and str(line[-1]["text"]).isspace():
+                line.pop()
+            if line:
+                page_lines.append(line)
+        page_output: list[dict[str, Any] | None] = []
+        for line in page_lines:
+            if page_output and page_output[-1] is not None and str(page_output[-1]["text"]).endswith("-"):
+                page_output[-1]["text"] = str(page_output[-1]["text"])[:-1]
+                if not page_output[-1]["text"]:
+                    page_output.pop()
+            else:
+                if page_output:
+                    page_output.append(None)
+            page_output.extend(line)
+        if page_output:
+            extracted_pages.append(page_output)
+
+    output: list[dict[str, Any] | None] = []
+    for page in extracted_pages:
+        if output:
+            output.extend([None, None])
+        output.extend(page)
+    text_parts: list[str] = []
+    runs: list[dict[str, Any]] = []
+    offset = 0
+    for char in output:
+        if char is None:
+            text_parts.append("\n")
+            offset += 1
+            continue
+        value = str(char["text"])
+        if not value:
+            continue
+        text_parts.append(value)
+        style_id = f'{char["font"]}|{char["size"]:g}'
+        style = {
+            "id": style_id,
+            "font": char["font"],
+            "size": char["size"],
+            "bold": char.get("bold", False),
+            "italic": char.get("italic", False),
+        }
+        if runs and runs[-1]["end"] == offset and all(runs[-1][key] == style[key] for key in style):
+            runs[-1]["end"] += len(value)
+        else:
+            runs.append({"start": offset, "end": offset + len(value), **style})
+        offset += len(value)
+    return {"text": "".join(text_parts), "runs": runs}
+
+
+def filter_pdf_text(
+    pages: list[dict[str, Any]],
+    styles: list[dict[str, Any]],
+    options: dict[str, Any],
+) -> str:
+    return filter_pdf_document(pages, styles, options)["text"]
 
 
 def _synthesize_wav(text: str, output_path: Path, voice_id: str, rate: int) -> None:
@@ -249,6 +301,7 @@ class DesktopApi:
         self.pages: list[dict[str, Any]] = []
         self.styles: list[dict[str, Any]] = []
         self.saved_text_path: Path | None = None
+        self.preview_process: subprocess.Popen[bytes] | None = None
 
     def initialize(self) -> dict[str, Any]:
         voices, voice_error = _combine_voice_options()
@@ -278,13 +331,18 @@ class DesktopApi:
             return {"cancelled": True}
         self.pages, self.styles = extract_pdf(str(files[0]))
         self.saved_text_path = None
-        text = filter_pdf_text(self.pages, self.styles, {})
-        return {"cancelled": False, "name": Path(files[0]).name, "text": text, "styles": self.styles}
+        document = filter_pdf_document(self.pages, self.styles, {})
+        return {
+            "cancelled": False,
+            "name": Path(files[0]).name,
+            **document,
+            "styles": self.styles,
+        }
 
-    def apply_filters(self, options: dict[str, Any]) -> dict[str, str]:
+    def apply_filters(self, options: dict[str, Any]) -> dict[str, Any]:
         if not self.pages:
             raise ValueError("Open a PDF before applying filters.")
-        return {"text": filter_pdf_text(self.pages, self.styles, options)}
+        return filter_pdf_document(self.pages, self.styles, options)
 
     def save_text(
         self, text: str, suggested_name: str = "filtered-text.txt", save_as: bool = False
@@ -322,6 +380,57 @@ class DesktopApi:
         destination = Path(path).with_suffix(".mp3")
         _build_audio(text, voice_id, int(rate), float(pitch), destination)
         return {"cancelled": False, "path": str(destination)}
+
+    def preview_audio(self, text: str, voice_id: str, rate: int, pitch: float) -> dict[str, bool]:
+        if voice_id.startswith("bundled:"):
+            raise ValueError("This bundled voice is not registered with the system speech engine.")
+        if not text.strip():
+            raise ValueError("Add or load text before playing a preview.")
+        player = shutil.which("ffplay") or shutil.which("afplay")
+        if not player:
+            raise RuntimeError("Audio preview requires FFplay (FFmpeg) or afplay (macOS).")
+        if self.preview_process and self.preview_process.poll() is None:
+            self.preview_process.terminate()
+
+        with tempfile.NamedTemporaryFile(prefix="text-reader-preview-", suffix=".mp3", delete=False) as file:
+            audio_path = Path(file.name)
+        try:
+            _build_audio(text, voice_id, int(rate), float(pitch), audio_path)
+            if Path(player).name == "afplay":
+                command = [player, str(audio_path)]
+            else:
+                command = [player, "-nodisp", "-autoexit", "-loglevel", "error", str(audio_path)]
+            self.preview_process = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            audio_path.unlink(missing_ok=True)
+            raise
+
+        process = self.preview_process
+
+        def cleanup() -> None:
+            process.wait()
+            audio_path.unlink(missing_ok=True)
+
+        threading.Thread(target=cleanup, daemon=True).start()
+        return {"started": True}
+
+    def is_preview_playing(self) -> dict[str, bool]:
+        return {"playing": bool(self.preview_process and self.preview_process.poll() is None)}
+
+    def stop_preview(self) -> dict[str, bool]:
+        process = self.preview_process
+        if process and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        return {"stopped": True}
 
     def save_pronunciations(self, items: list[dict[str, Any]]) -> dict[str, bool]:
         seen: set[str] = set()

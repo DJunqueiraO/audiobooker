@@ -49,18 +49,21 @@
         </div>
         <div class="editor-card">
           <div class="editor-gutter"><span>EDIT</span><span id="cursor-status">ALT + CLICK FOR MULTI-CURSOR</span></div>
-          <textarea id="editor" spellcheck="false" placeholder="Open a PDF to extract its text, or start typing here…"></textarea>
+          <div id="editor" contenteditable="true" role="textbox" aria-multiline="true" spellcheck="false" data-placeholder="Open a PDF to extract its text, or start typing here…"></div>
           <div class="editor-footer"><span id="word-count">0 words</span><span>Ctrl+S to save · Ctrl+Shift+S to save as</span></div>
         </div>
         <div class="voice-card">
           <div class="voice-select"><label for="voice-select">NARRATOR VOICE</label><select id="voice-select"><option value="">Loading voices…</option></select></div>
           <div class="slider-control"><label for="rate-slider">Speed <span id="rate-value">1.0×</span></label><input id="rate-slider" type="range" min="0.5" max="2" step="0.1" value="1"></div>
           <div class="slider-control"><label for="pitch-slider">Pitch <span id="pitch-value">1.0×</span></label><input id="pitch-slider" type="range" min="0.7" max="1.4" step="0.05" value="1"></div>
-          <button class="button button-primary" id="export-audio"><span>▶</span> Export MP3</button>
         </div>
         <div class="bottom-actions">
-          <span class="helper-text">Your filtered text is ready to read or export.</span>
-          <button class="button button-muted" id="export-text">↓ &nbsp;Save as TXT</button>
+          <span class="helper-text font-status" id="font-status">Select text or place the cursor to inspect its PDF font style.</span>
+          <div class="export-actions">
+            <button class="button button-muted" id="export-text">↓ &nbsp;Save as TXT</button>
+            <button class="button button-muted" id="play-audio" title="Play narration preview"><span>▶</span> Play</button>
+            <button class="button button-primary" id="export-audio"><span>↓</span> Export MP3</button>
+          </div>
         </div>
       </section>
 
