@@ -8,14 +8,22 @@ native webview. No Flet components or web service are used.
 
 - Python 3.10 or newer
 - FFmpeg available on `PATH` to export MP3 files
-- FFplay (distributed with FFmpeg), or macOS `afplay`, for in-app audio preview
-- A system speech engine and at least one installed voice
+- IVONA Ricardo SAPI5 voice installed and activated
+- On Linux, Wine plus `winepath`, with SAPI5 and IVONA Ricardo registered in the
+  same Wine prefix
+- An audio player for preview: `paplay`, `pw-play`, FFplay, or `aplay` on
+  Linux; Windows built-in WAV playback; or macOS `afplay`
 - A desktop webview runtime. On Windows, install the WebView2 Runtime. On
   Linux, install Qt 6 libraries; on macOS, the native WebKit runtime is used.
 
-For Windows PDF narration, `pyttsx3` uses SAPI5 voices. On Linux, it normally
-uses eSpeak. Available system voices are discovered from the active speech
-engine.
+Narration is intentionally limited to IVONA Ricardo. Windows uses the
+registered SAPI5 voice; Linux launches a small Windows Script Host bridge under
+Wine to synthesize WAV through SAPI5. Linux checks voice availability
+asynchronously after the interface loads, so the editor remains usable while
+Wine starts; failures are shown below the voice selector. The app does not
+register DLLs, install SAPI, or bypass IVONA activation. During Wine-prefix
+setup, matching runtime files from `voices/` are copied into the registered
+IVONA installation path without overwriting existing files.
 
 ## Install and run
 
@@ -34,6 +42,20 @@ python main.py
 
 The application stores its pronunciation dictionary in
 `data/pronunciations.json`. PDF content and exports are processed locally.
+
+On Linux, to create the app's separate Wine prefix from a configured
+Balabolka/IVONA prefix, run:
+
+```shell
+python main.py --setup-ivona-wine --source-wine-prefix "$HOME/wine-balabolka"
+```
+
+The setup copies the source prefix to
+`$XDG_DATA_HOME/text-reader/wineprefix-ivona` (or
+`~/.local/share/text-reader/wineprefix-ivona`), repairs links that point back to
+the source prefix, and verifies IVONA through 32-bit SAPI. It never edits the
+source prefix or replaces an existing app prefix. Normal app launches use this
+dedicated prefix when it exists.
 
 ## Open and filter a PDF
 
@@ -55,10 +77,10 @@ each cursor. Standard selection, copy, and paste behavior is retained.
 
 ## Narration and exports
 
-Choose an installed narrator voice and adjust the speed and pitch before
-playing a preview or exporting an MP3. Preview playback uses FFplay (or
-`afplay` on macOS) and does not ask for an export location. MP3 export requires
-FFmpeg. Voice speed is set in the speech engine; pitch is adjusted by FFmpeg.
+Choose IVONA Ricardo and adjust the speed and pitch before playing a preview or
+exporting an MP3. Preview creates a WAV and uses a native audio player; it does
+not ask for an export location. MP3 export requires FFmpeg. Speed is set in
+SAPI; pitch is adjusted by FFmpeg.
 Pause markers such as `[PAUSE: 0.1]` insert silence of the requested duration
 in seconds.
 
@@ -73,12 +95,13 @@ embedded.
 
 The desktop application window uses `assets/icon.svg` as its icon.
 
-The `voices` directory is scanned for bundled SAPI voice DLL names so those
-voices can be shown alongside system voices. A DLL cannot be loaded as a
-portable speech engine by itself: bundled Windows voices must be installed and
-registered with SAPI by their vendor before they can synthesize speech. Such
-bundled entries are shown as unavailable until a matching installed voice is
-found. DLLs are not registered or executed by this application.
+On Linux, IVONA's Windows DLLs run under Wine only when the prefix has a working
+SAPI5 runtime and a registered, activated IVONA Ricardo voice. Having the DLLs
+in `voices/` alone is not sufficient: they are voice-engine components, not a
+standalone speech API, and require SAPI5, COM registration, and activation.
+Prefix setup stages the local runtime files into Wine; it does not install SAPI,
+register the voice, or bypass vendor activation. Use IVONA output subject to
+the license supplied with the voice.
 
 The pronunciation dictionary is saved as a JSON list of objects with
 `keyword`, `pronounce`, and `activated` properties. Enabled replacements are

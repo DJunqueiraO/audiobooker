@@ -8,10 +8,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import wave
-from pathlib import Path
+import argparse
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pdfplumber
@@ -23,6 +26,12 @@ DATA_ROOT = APP_ROOT / "data"
 PRONUNCIATIONS_PATH = DATA_ROOT / "pronunciations.json"
 PAUSE_PATTERN = re.compile(r"\[PAUSE:\s*(\d+(?:\.\d+)?)\s*\]", re.IGNORECASE)
 PAGES_PER_SECTION = 100
+IVONA_VOICE_ID = "ivona:ricardo"
+IVONA_BRIDGE_PATH = APP_ROOT / "app" / "ivona_sapi_bridge.vbs"
+IVONA_PACKAGE_PATH = APP_ROOT / "voices" / "IVONA" / "IVONA 2 Voice"
+IVONA_WINE_PREFIX = Path(
+    os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
+) / "text-reader" / "wineprefix-ivona"
 
 
 def _read_pronunciations() -> list[dict[str, Any]]:
@@ -54,56 +63,267 @@ def _expand_replacement(replacement: str, match: re.Match[str]) -> str:
     return re.sub(r"\$(\$|&|`|'|[1-9][0-9]?)", expand, replacement)
 
 
-def _registered_voices() -> list[dict[str, str]]:
+def _registered_voices() -> list[dict[str, Any]]:
     try:
         import pyttsx3
 
         engine = pyttsx3.init()
+        default_id = str(engine.getProperty("voice") or "")
         voices = [
-            {"id": str(voice.id), "name": str(voice.name)}
+            {
+                "id": str(voice.id),
+                "name": str(voice.name),
+                "default": str(voice.id) == default_id,
+            }
             for voice in engine.getProperty("voices")
         ]
         engine.stop()
-        return voices
+        return sorted(voices, key=lambda voice: not voice["default"])
     except Exception as error:
         return [{"error": str(error)}]
 
 
-def _bundled_voice_names() -> list[str]:
-    names: set[str] = set()
-    for dll in (APP_ROOT / "voices").rglob("*.dll"):
-        match = re.search(r"voice[_-]([a-z]{2}(?:_[a-z]{2})?)_([a-z0-9_-]+)", dll.stem, re.I)
-        if match:
-            language, voice = match.groups()
-            voice = re.sub(r"_(?:x86|x64)$", "", voice, flags=re.I)
-            names.add(f"{voice.replace('_', ' ').title()} ({language.replace('_', '-').upper()}, bundled)")
-    return sorted(names)
+def _ivona_voice(voices: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next(
+        (
+            voice
+            for voice in voices
+            if "id" in voice
+            and "ivona" in voice["name"].casefold()
+            and "ricardo" in voice["name"].casefold()
+        ),
+        None,
+    )
+
+
+def _wine_path(path: str | Path, direction: str) -> str:
+    winepath = shutil.which("winepath")
+    if not winepath:
+        raise RuntimeError("winepath was not found on PATH.")
+    result = subprocess.run(
+        [winepath, direction, str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+        env={**os.environ, "WINEPREFIX": str(_ivona_wine_prefix())},
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "Wine could not translate a file path.")
+    return result.stdout.strip()
+
+
+def _ivona_wine_prefix() -> Path:
+    if IVONA_WINE_PREFIX.is_dir():
+        return IVONA_WINE_PREFIX
+    configured = os.environ.get("WINEPREFIX")
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".wine"
+
+
+def setup_ivona_wine_prefix(source_prefix: str | Path | None = None) -> Path:
+    source = Path(source_prefix).expanduser() if source_prefix else Path.home() / "wine-balabolka"
+    if not source.is_dir():
+        raise FileNotFoundError(
+            f"Wine source prefix was not found: {source}. Pass its path to --setup-ivona-wine."
+        )
+    if source.resolve() == IVONA_WINE_PREFIX.resolve():
+        raise ValueError("The source and dedicated IVONA Wine prefix must be different.")
+    if IVONA_WINE_PREFIX.exists():
+        raise FileExistsError(
+            f"The dedicated IVONA Wine prefix already exists: {IVONA_WINE_PREFIX}"
+        )
+    IVONA_WINE_PREFIX.parent.mkdir(parents=True, exist_ok=True)
+    staging_root = Path(
+        tempfile.mkdtemp(prefix=".wineprefix-ivona-", dir=IVONA_WINE_PREFIX.parent)
+    )
+    staged_prefix = staging_root / "prefix"
+    try:
+        shutil.copytree(source, staged_prefix, symlinks=True, copy_function=shutil.copy2)
+        for link in staged_prefix.rglob("*"):
+            if not link.is_symlink():
+                continue
+            try:
+                relative = link.resolve(strict=False).relative_to(source.resolve())
+            except ValueError:
+                continue
+            destination = staged_prefix / relative
+            link.unlink()
+            link.symlink_to(Path(os.path.relpath(destination, link.parent)))
+        os.replace(staged_prefix, IVONA_WINE_PREFIX)
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
+    return IVONA_WINE_PREFIX
+
+
+def _stage_registered_wine_voice() -> None:
+    wine = shutil.which("wine")
+    if not wine or not IVONA_PACKAGE_PATH.is_dir():
+        return
+    environment = {**os.environ, "WINEDEBUG": "-all", "WINEPREFIX": str(_ivona_wine_prefix())}
+    result = subprocess.run(
+        [
+            wine,
+            "reg",
+            "query",
+            r"HKCR\Wow6432Node\CLSID\{C83287A5-30F8-3C22-A00F-6EE759FA5DF7}\InprocServer32",
+            "/ve",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=15,
+        env=environment,
+    )
+    match = re.search(r"REG_SZ\s+(.+)", result.stdout, re.IGNORECASE)
+    if result.returncode or not match:
+        return
+    registered_engine = PureWindowsPath(match.group(1).strip())
+    architecture = registered_engine.parent.name.casefold()
+    if (
+        registered_engine.name.casefold()
+        not in {
+            "ivona_sapi5_voice_v1.6.63.dll",
+            "ivona_sapi5_voice_v1.6.63_x64.dll",
+        }
+        or architecture not in {"x86", "x64"}
+        or registered_engine.parent.parent.name.casefold() != "ivona 2 voice"
+        or registered_engine.parent.parent.parent.name.casefold() != "ivona"
+    ):
+        return
+
+    install_root = Path(_wine_path(str(registered_engine.parent.parent), "-u"))
+    copy_sources = (
+        (IVONA_PACKAGE_PATH / architecture, install_root / architecture),
+        (IVONA_PACKAGE_PATH / "voices", install_root / "voices"),
+        (
+            IVONA_PACKAGE_PATH / "Qt_4_6_3_1" / architecture,
+            install_root / "Qt_4_6_3_1" / architecture,
+        ),
+        (IVONA_PACKAGE_PATH / "certificates", install_root / "certificates"),
+    )
+    for source_root, destination_root in copy_sources:
+        if not source_root.is_dir():
+            continue
+        for source in source_root.rglob("*"):
+            if source.is_symlink() or not source.is_file():
+                continue
+            destination = destination_root / source.relative_to(source_root)
+            if destination.exists():
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+
+
+def _wine_bridge_command(action: str, *arguments: str) -> list[str]:
+    wine = shutil.which("wine")
+    if not wine or not shutil.which("winepath"):
+        raise RuntimeError("Wine and winepath are required to use IVONA on Linux.")
+    if not IVONA_BRIDGE_PATH.is_file():
+        raise RuntimeError(f"The IVONA SAPI bridge was not found: {IVONA_BRIDGE_PATH}")
+
+    def windows_argument(argument: str) -> str:
+        path = Path(argument)
+        return _wine_path(path, "-w") if path.is_absolute() else argument
+
+    return [
+        wine,
+        r"C:\windows\syswow64\cscript.exe",
+        "//nologo",
+        _wine_path(IVONA_BRIDGE_PATH, "-w"),
+        action,
+        *(windows_argument(argument) for argument in arguments),
+    ]
+
+
+def _run_wine_bridge(action: str, *arguments: str, timeout: int = 300) -> str:
+    command = _wine_bridge_command(action, *arguments)
+    environment = os.environ.copy()
+    environment["WINEDEBUG"] = "-all"
+    environment["WINEPREFIX"] = str(_ivona_wine_prefix())
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=timeout,
+        env=environment,
+    )
+    output = result.stdout.strip()
+    if result.returncode:
+        detail = next(
+            (
+                line.partition("=")[2]
+                for line in output.splitlines()
+                if line.startswith("IVONA_ERROR=")
+            ),
+            "",
+        )
+        if not detail:
+            detail = output or result.stderr.strip()
+        raise RuntimeError(detail or f"Wine SAPI exited with status {result.returncode}.")
+    return output
+
+
+def _wine_ivona_status(*, stage_voice_files: bool = False) -> tuple[bool, str]:
+    if not shutil.which("wine") or not shutil.which("winepath"):
+        return False, "Wine and winepath were not found on PATH."
+    try:
+        if stage_voice_files:
+            _stage_registered_wine_voice()
+        output = _run_wine_bridge("probe", timeout=45)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+        detail = str(error)
+        if "Cannot create SAPI.SpVoice" in detail:
+            detail = (
+                "Wine cannot load the SAPI.SpVoice runtime in this prefix. "
+                "Install a compatible SAPI5 runtime, then register and activate IVONA Ricardo."
+            )
+        return False, detail
+    if "IVONA_READY" in output.splitlines():
+        return True, ""
+    return False, output or "The Wine SAPI bridge did not find an installed IVONA Ricardo voice."
 
 
 def _combine_voice_options() -> tuple[list[dict[str, Any]], str | None]:
-    registered = _registered_voices()
-    error = registered[0].get("error") if registered and "error" in registered[0] else None
-    options: list[dict[str, Any]] = [
-        {"id": voice["id"], "name": voice["name"], "available": True, "source": "system"}
-        for voice in registered
-        if "id" in voice
-    ]
-    for bundled_name in _bundled_voice_names():
-        token = bundled_name.split(" (", 1)[0].casefold()
-        installed = next(
-            (voice for voice in options if token in voice["name"].casefold()),
-            None,
+    available = False
+    note = ""
+    if sys.platform.startswith("linux"):
+        available, note = _wine_ivona_status(stage_voice_files=not IVONA_WINE_PREFIX.is_dir())
+        name = "IVONA Ricardo (Wine SAPI5)"
+    elif sys.platform == "win32":
+        registered = _registered_voices()
+        voice = _ivona_voice(registered)
+        available = voice is not None
+        note = (
+            ""
+            if available
+            else str(registered[0].get("error"))
+            if registered and "error" in registered[0]
+            else "Install and register the IVONA Ricardo SAPI5 voice."
         )
-        options.append(
+        name = "IVONA Ricardo (Windows SAPI5)"
+    else:
+        note = "IVONA Ricardo requires Windows SAPI5 or Wine SAPI5 on Linux."
+        name = "IVONA Ricardo (unavailable on this platform)"
+    return (
+        [
             {
-                "id": installed["id"] if installed else f"bundled:{token}",
-                "name": bundled_name,
-                "available": installed is not None,
-                "source": "bundled",
-                "note": "" if installed else "Install/register this SAPI voice to use it.",
+                "id": IVONA_VOICE_ID,
+                "name": name,
+                "available": available,
+                "default": available,
+                "source": "ivona",
+                "note": note,
             }
-        )
-    return options, error
+        ],
+        None,
+    )
 
 
 def extract_pdf(path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -254,10 +474,32 @@ def filter_pdf_text(
 
 
 def _synthesize_wav(text: str, output_path: Path, voice_id: str, rate: int) -> None:
+    if voice_id != IVONA_VOICE_ID:
+        raise ValueError("This application is configured to use IVONA Ricardo only.")
+    if sys.platform.startswith("linux"):
+        with tempfile.TemporaryDirectory(prefix="text-reader-ivona-") as directory:
+            input_path = Path(directory) / "narration.txt"
+            input_path.write_text(text, encoding="utf-16")
+            sapi_rate = max(-10, min(10, round((rate / 200 - 1) * 10)))
+            _run_wine_bridge(
+                "synthesize",
+                str(input_path),
+                str(output_path),
+                str(sapi_rate),
+            )
+        if not output_path.is_file() or output_path.stat().st_size == 0:
+            raise RuntimeError("Wine SAPI did not create an audio file for IVONA Ricardo.")
+        return
+    if sys.platform != "win32":
+        raise RuntimeError("IVONA Ricardo synthesis is supported only on Windows or Linux with Wine.")
+
     import pyttsx3
 
+    voice = _ivona_voice(_registered_voices())
+    if not voice:
+        raise RuntimeError("IVONA Ricardo is not registered with the Windows SAPI5 speech engine.")
     engine = pyttsx3.init()
-    engine.setProperty("voice", voice_id)
+    engine.setProperty("voice", voice["id"])
     engine.setProperty("rate", rate)
     engine.save_to_file(text, str(output_path))
     engine.runAndWait()
@@ -266,7 +508,9 @@ def _synthesize_wav(text: str, output_path: Path, voice_id: str, rate: int) -> N
         raise RuntimeError("The speech engine did not create an audio file.")
 
 
-def _build_audio(text: str, voice_id: str, rate: int, pitch: float, output_path: Path) -> None:
+def _build_wav(
+    text: str, voice_id: str, rate: int, output_path: Path, pitch: float = 1.0
+) -> None:
     segments = PAUSE_PATTERN.split(text)
     with tempfile.TemporaryDirectory(prefix="text-reader-") as temp_dir:
         temp = Path(temp_dir)
@@ -302,8 +546,7 @@ def _build_audio(text: str, voice_id: str, rate: int, pitch: float, output_path:
             else:
                 ordered_paths.append(part)
 
-        combined = temp / "combined.wav"
-        with wave.open(str(combined), "wb") as output:
+        with wave.open(str(output_path), "wb") as output:
             output_format = None
             for part in ordered_paths:
                 with wave.open(str(part), "rb") as source:
@@ -320,6 +563,36 @@ def _build_audio(text: str, voice_id: str, rate: int, pitch: float, output_path:
                         raise RuntimeError("The speech engine produced incompatible audio segments.")
                     output.writeframes(source.readframes(source.getnframes()))
 
+    if abs(pitch - 1.0) > 0.01:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg is required to adjust pitch during preview.")
+        adjusted = output_path.with_name(f"{output_path.stem}-pitched.wav")
+        command = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(output_path),
+            "-af",
+            f"asetrate={sample_rate}*{pitch:.3f},aresample={sample_rate},atempo={1 / pitch:.5f}",
+            "-c:a",
+            "pcm_s16le",
+            str(adjusted),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or "FFmpeg could not adjust preview pitch.")
+        adjusted.replace(output_path)
+
+
+def _build_audio(text: str, voice_id: str, rate: int, pitch: float, output_path: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="text-reader-") as temp_dir:
+        combined = Path(temp_dir) / "combined.wav"
+        _build_wav(text, voice_id, rate, combined)
+        with wave.open(str(combined), "rb") as source:
+            sample_rate = source.getframerate()
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             raise RuntimeError("FFmpeg is required to export MP3. Install FFmpeg and try again.")
@@ -344,13 +617,15 @@ class DesktopApi:
         self.styles: list[dict[str, Any]] = []
         self.saved_text_path: Path | None = None
         self.preview_process: subprocess.Popen[bytes] | None = None
+        self.preview_audio_path: Path | None = None
+        self.preview_native = False
+        self.preview_deadline = 0.0
         self.filter_options: dict[str, Any] = {}
         self.section_edits: dict[int, dict[str, Any]] = {}
         self.document_undo: list[dict[int, dict[str, Any]]] = []
         self.document_redo: list[dict[int, dict[str, Any]]] = []
 
     def initialize(self) -> dict[str, Any]:
-        voices, voice_error = _combine_voice_options()
         try:
             pronunciations = _read_pronunciations()
         except (OSError, json.JSONDecodeError, ValueError) as error:
@@ -359,10 +634,19 @@ class DesktopApi:
         else:
             pronunciation_error = None
         return {
-            "voices": voices,
-            "voiceError": voice_error,
             "pronunciations": pronunciations,
             "pronunciationError": pronunciation_error,
+        }
+
+    def check_voice(self) -> dict[str, Any]:
+        voices, voice_error = _combine_voice_options()
+        return {
+            "voices": voices,
+            "defaultVoice": next(
+                (voice["id"] for voice in voices if voice.get("default") and voice["available"]),
+                next((voice["id"] for voice in voices if voice["available"]), ""),
+            ),
+            "voiceError": voice_error,
         }
 
     def open_pdf(self) -> dict[str, Any]:
@@ -634,8 +918,8 @@ class DesktopApi:
     def save_audio(
         self, text: str, voice_id: str, rate: int, pitch: float, suggested_name: str = "narration.mp3"
     ) -> dict[str, Any]:
-        if voice_id.startswith("bundled:"):
-            raise ValueError("This bundled voice is not registered with the system speech engine.")
+        if voice_id != IVONA_VOICE_ID:
+            raise ValueError("This application is configured to use IVONA Ricardo only.")
         if not self.window:
             raise RuntimeError("The application window is not ready.")
         path = self.window.create_file_dialog(
@@ -650,44 +934,112 @@ class DesktopApi:
         return {"cancelled": False, "path": str(destination)}
 
     def preview_audio(self, text: str, voice_id: str, rate: int, pitch: float) -> dict[str, bool]:
-        if voice_id.startswith("bundled:"):
-            raise ValueError("This bundled voice is not registered with the system speech engine.")
+        if voice_id != IVONA_VOICE_ID:
+            raise ValueError("This application is configured to use IVONA Ricardo only.")
         if not text.strip():
             raise ValueError("Add or load text before playing a preview.")
-        player = shutil.which("ffplay") or shutil.which("afplay")
-        if not player:
-            raise RuntimeError("Audio preview requires FFplay (FFmpeg) or afplay (macOS).")
-        if self.preview_process and self.preview_process.poll() is None:
-            self.preview_process.terminate()
-
-        with tempfile.NamedTemporaryFile(prefix="text-reader-preview-", suffix=".mp3", delete=False) as file:
+        self.stop_preview()
+        with tempfile.NamedTemporaryFile(prefix="text-reader-preview-", suffix=".wav", delete=False) as file:
             audio_path = Path(file.name)
         try:
-            _build_audio(text, voice_id, int(rate), float(pitch), audio_path)
-            if Path(player).name == "afplay":
-                command = [player, str(audio_path)]
+            _build_wav(text, voice_id, int(rate), audio_path, float(pitch))
+            with wave.open(str(audio_path), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+
+            players: list[list[str]] = []
+            if sys.platform == "darwin":
+                afplay = shutil.which("afplay")
+                if afplay:
+                    players.append([afplay, str(audio_path)])
+            elif sys.platform.startswith("linux"):
+                paplay = shutil.which("paplay")
+                pw_play = shutil.which("pw-play")
+                ffplay = shutil.which("ffplay")
+                aplay = shutil.which("aplay")
+                if paplay:
+                    players.append([paplay, str(audio_path)])
+                if pw_play:
+                    players.append([pw_play, str(audio_path)])
+                if ffplay:
+                    players.append([ffplay, "-nodisp", "-autoexit", "-loglevel", "error", str(audio_path)])
+                if aplay:
+                    players.append([aplay, str(audio_path)])
             else:
-                command = [player, "-nodisp", "-autoexit", "-loglevel", "error", str(audio_path)]
-            self.preview_process = subprocess.Popen(
-                command,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                ffplay = shutil.which("ffplay")
+                if ffplay:
+                    players.append([ffplay, "-nodisp", "-autoexit", "-loglevel", "error", str(audio_path)])
+
+            player_error = ""
+            for command in players:
+                try:
+                    process = subprocess.Popen(
+                        command,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                    )
+                except OSError as error:
+                    player_error = str(error)
+                    continue
+                time.sleep(0.1)
+                if process.poll() is None or process.returncode == 0:
+                    self.preview_process = process
+                    self.preview_audio_path = audio_path
+                    threading.Thread(target=self._cleanup_preview_process, args=(process, audio_path), daemon=True).start()
+                    return {"started": True}
+                _, error = process.communicate()
+                if process.returncode:
+                    player_error = error.decode(errors="replace").strip()
+
+            if sys.platform.startswith("win"):
+                try:
+                    import winsound
+
+                    winsound.PlaySound(
+                        str(audio_path),
+                        winsound.SND_FILENAME | winsound.SND_ASYNC,
+                    )
+                except (ImportError, RuntimeError) as error:
+                    player_error = str(error)
+                else:
+                    self.preview_audio_path = audio_path
+                    self.preview_native = True
+                    self.preview_deadline = time.monotonic() + duration
+                    cleanup = threading.Timer(
+                        duration + 1, self._cleanup_native_preview, args=(audio_path,)
+                    )
+                    cleanup.daemon = True
+                    cleanup.start()
+                    return {"started": True}
+
+            supported = "FFplay, paplay, or aplay" if sys.platform.startswith("linux") else (
+                "afplay" if sys.platform == "darwin" else "FFplay or Windows audio playback"
             )
+            detail = f" {player_error}" if player_error else ""
+            raise RuntimeError(f"Audio preview could not start. Install or enable {supported}.{detail}")
         except Exception:
             audio_path.unlink(missing_ok=True)
             raise
 
-        process = self.preview_process
+    def _cleanup_preview_process(self, process: subprocess.Popen[bytes], audio_path: Path) -> None:
+        process.wait()
+        audio_path.unlink(missing_ok=True)
+        if self.preview_process is process:
+            self.preview_process = None
+            self.preview_audio_path = None
 
-        def cleanup() -> None:
-            process.wait()
-            audio_path.unlink(missing_ok=True)
-
-        threading.Thread(target=cleanup, daemon=True).start()
-        return {"started": True}
+    def _cleanup_native_preview(self, audio_path: Path) -> None:
+        audio_path.unlink(missing_ok=True)
+        if self.preview_audio_path == audio_path:
+            self.preview_native = False
+            self.preview_audio_path = None
 
     def is_preview_playing(self) -> dict[str, bool]:
-        return {"playing": bool(self.preview_process and self.preview_process.poll() is None)}
+        if self.preview_native and time.monotonic() >= self.preview_deadline:
+            self.preview_native = False
+        return {
+            "playing": self.preview_native
+            or bool(self.preview_process and self.preview_process.poll() is None)
+        }
 
     def stop_preview(self) -> dict[str, bool]:
         process = self.preview_process
@@ -698,6 +1050,16 @@ class DesktopApi:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        self.preview_process = None
+        if self.preview_native:
+            import winsound
+
+            winsound.PlaySound(None, 0)
+        self.preview_native = False
+        self.preview_deadline = 0.0
+        if self.preview_audio_path:
+            self.preview_audio_path.unlink(missing_ok=True)
+            self.preview_audio_path = None
         return {"stopped": True}
 
     def save_pronunciations(self, items: list[dict[str, Any]]) -> dict[str, bool]:
@@ -722,6 +1084,30 @@ class DesktopApi:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Text Reader")
+    parser.add_argument(
+        "--setup-ivona-wine",
+        action="store_true",
+        help="Create and verify an application-specific Wine prefix for IVONA Ricardo.",
+    )
+    parser.add_argument(
+        "--source-wine-prefix",
+        help="Existing configured Wine prefix to copy (defaults to ~/wine-balabolka).",
+    )
+    arguments = parser.parse_args()
+    if arguments.setup_ivona_wine:
+        if IVONA_WINE_PREFIX.exists():
+            print(f"Using existing application Wine prefix: {IVONA_WINE_PREFIX}")
+        else:
+            prefix = setup_ivona_wine_prefix(arguments.source_wine_prefix)
+            print(f"Created application Wine prefix: {prefix}")
+        available, note = _wine_ivona_status(stage_voice_files=True)
+        if not available:
+            print(f"IVONA Ricardo is not ready: {note}", file=sys.stderr)
+            raise SystemExit(1)
+        print("IVONA Ricardo SAPI5 is ready for preview and MP3 export.")
+        return
+
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
     api = DesktopApi()
     window = webview.create_window(

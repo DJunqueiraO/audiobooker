@@ -664,14 +664,17 @@ function narrationText(sourceText) {
 
 function narrationSettings(sourceText) {
   const selected = $("#voice-select");
-  if (!selected.value) throw new Error("Select an available narrator voice.");
+  const option = selected.selectedOptions[0] || selected.options[0];
+  if (!option || !selected.value || option.disabled) {
+    throw new Error(option?.dataset.note || "IVONA Ricardo is not available in the configured speech engine.");
+  }
   return {
     text: narrationText(sourceText),
     voice: selected.value,
     rate: Math.round(200 * Number($("#rate-slider").value)),
     pitch: Number($("#pitch-slider").value),
   };
-}
+}-
 
 async function exportAudio() {
   try {
@@ -713,6 +716,46 @@ async function togglePreview() {
   } catch (error) {
     notify(error.message || String(error), true);
   }
+}
+
+function updateVoiceNote() {
+  const note = $("#voice-note");
+  const select = $("#voice-select");
+  const option = select.selectedOptions[0] || select.options[0];
+  if (option?.dataset.note) {
+    note.textContent = option.dataset.note;
+    note.classList.remove("hidden");
+  } else {
+    note.textContent = "";
+    note.classList.add("hidden");
+  }
+}
+
+function renderVoiceOptions(result) {
+  const select = $("#voice-select");
+  select.replaceChildren();
+  for (const voice of result.voices || []) {
+    const option = document.createElement("option");
+    option.value = voice.id;
+    option.textContent = voice.name;
+    option.disabled = !voice.available;
+    option.dataset.note = voice.note || "";
+    select.append(option);
+  }
+  if (result.defaultVoice) select.value = result.defaultVoice;
+  select.disabled = !(result.voices || []).some((voice) => voice.available);
+  updateVoiceNote();
+}
+
+function showVoiceError(message) {
+  const select = $("#voice-select");
+  const option = document.createElement("option");
+  option.textContent = "IVONA Ricardo unavailable";
+  option.disabled = true;
+  option.dataset.note = message || "Could not check the IVONA voice.";
+  select.replaceChildren(option);
+  select.disabled = true;
+  updateVoiceNote();
 }
 
 function updatePreviewButton() {
@@ -955,18 +998,24 @@ document.addEventListener("keydown", async (event) => {
 });
 
 window.addEventListener("pywebviewready", async () => {
+  const voiceSelect = $("#voice-select");
+  const checkingOption = document.createElement("option");
+  checkingOption.textContent = "Checking IVONA Ricardo…";
+  checkingOption.disabled = true;
+  checkingOption.dataset.note = "Checking SAPI5 through Wine. This may take several seconds.";
+  voiceSelect.replaceChildren(checkingOption);
+  voiceSelect.disabled = true;
+  updateVoiceNote();
+
   try {
     const result = await window.pywebview.api.initialize();
-    const select = $("#voice-select");
-    select.innerHTML = result.voices.map((voice) =>
-      `<option value="${escapeHtml(voice.id)}" ${voice.available ? "" : "disabled"}>${escapeHtml(voice.name)}${voice.available ? "" : " — not installed"}</option>`,
-    ).join("");
-    const firstAvailable = result.voices.find((voice) => voice.available);
-    if (firstAvailable) select.value = firstAvailable.id;
-    if (result.voiceError) notify(`Could not load system voices: ${result.voiceError}`, true);
     state.pronunciations = result.pronunciations || [];
     renderPronunciations();
     if (result.pronunciationError) notify(`Could not read pronunciation dictionary: ${result.pronunciationError}`, true);
+    voiceSelect.addEventListener("change", updateVoiceNote);
+    window.pywebview.api.check_voice()
+      .then(renderVoiceOptions)
+      .catch((error) => showVoiceError(error.message || String(error)));
     setInterval(async () => {
       try {
         state.previewPlaying = (await window.pywebview.api.is_preview_playing()).playing;
@@ -976,6 +1025,7 @@ window.addEventListener("pywebviewready", async () => {
       }
     }, 1000);
   } catch (error) {
+    showVoiceError(error.message || String(error));
     notify(error.message || String(error), true);
   }
 });

@@ -53,7 +53,7 @@ nav{display:grid;gap:5px}
 .voice-card{margin-top:17px;padding:16px 18px;display:flex;align-items:center;gap:27px;background:var(--panel);border:1px solid var(--border);border-radius:10px}
 .voice-select{width:235px;flex-shrink:0}.voice-select label,.slider-control label{display:flex;justify-content:space-between;color:#92939d;font-size:10px;font-weight:600;letter-spacing:.45px;margin-bottom:9px}
 select,.number-field,input:not([type=checkbox]):not([type=range]){background:#202127;border:1px solid #34353e;border-radius:6px;color:#dadbe2;outline:0}
-.voice-select select{width:100%;padding:9px 10px;font-size:11px}
+.voice-select select{width:100%;padding:9px 10px;font-size:11px}.voice-note{margin:7px 0 0;color:#a89cda;font-size:10px;line-height:1.4}
 .voice-select select option:disabled{color:#777}
 .slider-control{flex:1;min-width:100px}.slider-control label{letter-spacing:0;font-size:11px}.slider-control label span{color:#ded3ff}
 input[type=range]{width:100%;height:4px;accent-color:var(--accent);cursor:pointer}
