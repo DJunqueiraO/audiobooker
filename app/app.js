@@ -22,6 +22,8 @@ const state = {
   previewPage: null,
   previewPageLoading: false,
   previewPageRequestId: 0,
+  previewPageTarget: null,
+  pageStart: 0,
   stylePreviewIds: [],
   editorHoverStyleId: null,
   currentButtonStyleIds: [],
@@ -30,7 +32,7 @@ const state = {
   preferredVoice: "",
   readingMap: null,
   readingCaretSection: null,
-  readingSectionSwitching: false,
+  editorRevision: 0,
   editedSections: new Set(),
   hasEdits: false,
   cursors: [],
@@ -227,14 +229,19 @@ function readEditorPageBreaks() {
 
 async function syncCurrentSection() {
   if (!state.totalPages) return;
+  const sectionIndex = state.sectionIndex;
+  const revision = state.editorRevision;
+  const hadEdits = state.hasEdits;
   await window.pywebview.api.update_section(
-    state.sectionIndex,
+    sectionIndex,
     editorText(),
     readEditorRuns(),
     readEditorPageBreaks(),
   );
-  if (state.hasEdits) state.editedSections.add(state.sectionIndex);
-  state.hasEdits = false;
+  if (hadEdits) state.editedSections.add(sectionIndex);
+  if (sectionIndex === state.sectionIndex && revision === state.editorRevision) {
+    state.hasEdits = false;
+  }
 }
 
 function updateSectionControls() {
@@ -273,6 +280,7 @@ function showSection(result) {
   state.sectionCount = result.sectionCount;
   state.totalPages = result.totalPages;
   state.pagesPerSection = result.pagesPerSection;
+  state.pageStart = Number(result.pageStart) || 0;
   state.previewPage = result.previewPage || null;
   state.quickStyleIds = [];
   state.quickFilterSticky = false;
@@ -337,7 +345,10 @@ function renderTrimPreview() {
 
 async function loadPreviewPage(pageNumber) {
   if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > state.totalPages) return;
+  if (state.previewPageLoading && state.previewPageTarget === pageNumber) return;
+  if (!state.previewPageLoading && state.previewPage?.pageNumber === pageNumber) return;
   const requestId = ++state.previewPageRequestId;
+  state.previewPageTarget = pageNumber;
   state.previewPageLoading = true;
   renderTrimPreview();
   try {
@@ -350,6 +361,7 @@ async function loadPreviewPage(pageNumber) {
   } finally {
     if (requestId === state.previewPageRequestId) {
       state.previewPageLoading = false;
+      state.previewPageTarget = null;
       renderTrimPreview();
     }
   }
@@ -1126,13 +1138,61 @@ async function exportAudio() {
 
 function clearReadingCaret() {
   $("#reading-caret").classList.add("hidden");
+  $("#reading-underline-layer").replaceChildren();
   state.readingMap = null;
   state.readingCaretSection = null;
-  state.readingSectionSwitching = false;
 }
 
 function utf16OffsetFromCodePoints(text, codePointOffset) {
   return Array.from(text).slice(0, Math.max(0, codePointOffset)).join("").length;
+}
+
+function updateReadingProgressUnderline(startOffset, endOffset) {
+  const layer = $("#reading-underline-layer");
+  layer.replaceChildren();
+  const textLength = editorText().length;
+  const start = Math.max(0, Math.min(textLength, startOffset));
+  const end = Math.max(start, Math.min(textLength, endOffset));
+  if (start === end) return;
+  const startPoint = pointAtOffset(start);
+  const endPoint = pointAtOffset(end);
+  const range = document.createRange();
+  range.setStart(startPoint.node, startPoint.offset);
+  range.setEnd(endPoint.node, endPoint.offset);
+  const editorRect = editor.getBoundingClientRect();
+  const clip = {
+    left: editorRect.left + 1,
+    right: editorRect.right - 1,
+    top: editorRect.top + 1,
+    bottom: editorRect.bottom - 1,
+  };
+  for (const rect of range.getClientRects()) {
+    if (rect.bottom < clip.top || rect.top > clip.bottom
+      || rect.right < clip.left || rect.left > clip.right) continue;
+    const left = Math.max(clip.left, rect.left);
+    const right = Math.min(clip.right, rect.right);
+    if (right <= left) continue;
+    const underline = document.createElement("span");
+    underline.className = "reading-underline";
+    underline.style.left = `${left}px`;
+    underline.style.top = `${Math.min(clip.bottom - 2, rect.bottom - 1)}px`;
+    underline.style.width = `${right - left}px`;
+    layer.append(underline);
+  }
+}
+
+function followReadingPdfPage(section, localOffset) {
+  if (!state.totalPages || !state.readingMap?.sectionOffsets.length
+    || state.workspaceMode === "editor") return;
+  const breaks = section.pageBreaks || [];
+  const pageNumber = Math.min(
+    state.totalPages,
+    section.pageStart + breaks.filter((offset) => offset <= localOffset).length + 1,
+  );
+  if (state.previewPage?.pageNumber !== pageNumber
+    && state.previewPageTarget !== pageNumber) {
+    loadPreviewPage(pageNumber);
+  }
 }
 
 function updateReadingCaret(offset) {
@@ -1141,44 +1201,55 @@ function updateReadingCaret(offset) {
   if (!map || !Number.isFinite(offset)) return;
   const narrationOffset = Math.max(0, Math.min(map.sourceOffsetMap.length - 1, offset));
   const sourceOffset = map.sourceOffsetMap[narrationOffset] ?? map.sourceLength;
-  let sectionIndex = state.sectionIndex;
-  let localCodePointOffset = map.plainStartOffset + sourceOffset;
   if (map.sectionOffsets.length) {
-    let location = map.sectionOffsets.find(
+    const location = map.sectionOffsets.find(
       (entry) => sourceOffset >= entry.start && sourceOffset <= entry.end,
     );
-    if (!location) {
-      location = map.sectionOffsets.find((entry) => entry.start > sourceOffset)
-        || map.sectionOffsets.at(-1);
+    const visibleSection = map.sectionOffsets.find(
+      (entry) => entry.sectionIndex === state.sectionIndex,
+    );
+    if (!location || location.sectionIndex !== state.sectionIndex) {
+      marker.classList.add("hidden");
+      if (location) {
+        followReadingPdfPage(
+          location,
+          location.localStart + sourceOffset - location.start,
+        );
+      }
+      if (visibleSection && sourceOffset >= visibleSection.end) {
+        updateReadingProgressUnderline(
+          utf16OffsetFromCodePoints(editorText(), visibleSection.localStart),
+          utf16OffsetFromCodePoints(editorText(), visibleSection.localStart + visibleSection.end - visibleSection.start),
+        );
+      } else {
+        $("#reading-underline-layer").replaceChildren();
+      }
+      return;
     }
-    if (!location) return;
-    sectionIndex = location.sectionIndex;
-    localCodePointOffset = location.localStart
+    const localCodePointOffset = location.localStart
       + Math.max(0, Math.min(location.end - location.start, sourceOffset - location.start));
+    const sectionText = editorText();
+    const localOffset = utf16OffsetFromCodePoints(sectionText, localCodePointOffset);
+    const progressEnd = location.localStart
+      + Math.max(0, Math.min(location.end - location.start, sourceOffset - location.start));
+    updateReadingProgressUnderline(
+      utf16OffsetFromCodePoints(sectionText, location.localStart),
+      utf16OffsetFromCodePoints(sectionText, progressEnd),
+    );
+    followReadingPdfPage(location, localCodePointOffset);
+    updateReadingCaretPosition(marker, localOffset, sectionText);
+  } else {
+    const sectionText = editorText();
+    const localOffset = map.plainStartOffset + utf16OffsetFromCodePoints(map.sourceText, sourceOffset);
+    updateReadingProgressUnderline(
+      map.plainStartOffset,
+      map.plainStartOffset + utf16OffsetFromCodePoints(map.sourceText, sourceOffset),
+    );
+    updateReadingCaretPosition(marker, localOffset, sectionText);
   }
-  if (sectionIndex !== state.sectionIndex) {
-    if (!state.readingSectionSwitching) {
-      state.readingSectionSwitching = true;
-      const requestId = state.previewRequestId;
-      syncCurrentSection()
-        .then(() => window.pywebview.api.get_section(sectionIndex))
-        .then((result) => {
-          if (requestId === state.previewRequestId && state.readingMap) {
-            showSection(result);
-            scheduleSessionPersist();
-          }
-        })
-        .catch((error) => notify(error.message || String(error), true))
-        .finally(() => {
-          state.readingSectionSwitching = false;
-        });
-    }
-    return;
-  }
-  const sectionText = editorText();
-  const localOffset = map.sectionOffsets.length
-    ? utf16OffsetFromCodePoints(sectionText, localCodePointOffset)
-    : map.plainStartOffset + utf16OffsetFromCodePoints(map.sourceText, sourceOffset);
+}
+
+function updateReadingCaretPosition(marker, localOffset, sectionText) {
   const point = pointAtOffset(Math.min(sectionText.length, localOffset));
   const range = document.createRange();
   range.setStart(point.node, point.offset);
@@ -1202,20 +1273,21 @@ function updateReadingCaret(offset) {
     }
     return { bounds, left };
   };
-  let caret = getCaretRect();
   const editorRect = editor.getBoundingClientRect();
-  if (caret.bounds.top < editorRect.top) {
-    editor.scrollTop -= editorRect.top - caret.bounds.top;
-  } else if (caret.bounds.bottom > editorRect.bottom) {
-    editor.scrollTop += caret.bounds.bottom - editorRect.bottom;
+  const caret = getCaretRect();
+  if (!caret.bounds.height
+    || caret.bounds.bottom <= editorRect.top
+    || caret.bounds.top >= editorRect.bottom
+    || caret.left < editorRect.left
+    || caret.left > editorRect.right) {
+    marker.classList.add("hidden");
+    return;
   }
-  caret = getCaretRect();
-  if (!caret.bounds.height) return;
   marker.style.left = `${caret.left}px`;
   marker.style.top = `${caret.bounds.top}px`;
   marker.style.height = `${Math.max(14, caret.bounds.height)}px`;
   marker.classList.remove("hidden");
-  state.readingCaretSection = sectionIndex;
+  state.readingCaretSection = state.sectionIndex;
 }
 
 async function togglePreview() {
@@ -1255,6 +1327,7 @@ async function togglePreview() {
     return;
   }
   const requestId = ++state.previewRequestId;
+  const editorRevision = state.editorRevision;
   clearReadingCaret();
   state.previewPreparing = true;
   updatePreviewButton();
@@ -1269,6 +1342,10 @@ async function togglePreview() {
   try {
     await syncCurrentSection();
     if (requestId !== state.previewRequestId) return;
+    if (editorRevision !== state.editorRevision) {
+      notify("The text changed while preparing narration. Press Play again to read the latest text.", true);
+      return;
+    }
     let text;
     let sectionOffsets = [];
     if (state.totalPages) {
@@ -1283,6 +1360,10 @@ async function togglePreview() {
       text = editorText().slice(readingOffset);
     }
     if (requestId !== state.previewRequestId) return;
+    if (editorRevision !== state.editorRevision) {
+      notify("The text changed while preparing narration. Press Play again to read the latest text.", true);
+      return;
+    }
     if (!text.trim()) return notify("There is no text after the cursor to read.", true);
     const settings = narrationSettings(text);
     state.readingMap = {
@@ -1745,7 +1826,9 @@ editor.addEventListener("input", () => {
   const previouslyHadText = Boolean(previousContent.content.textContent.trim());
   const becameEmpty = state.totalPages > 0 && previouslyHadText && !editorText().trim();
   remember();
+  state.editorRevision += 1;
   state.hasEdits = true;
+  if (state.readingMap) clearReadingCaret();
   state.cursors = [];
   updateCursorStatus();
   updateWordCount();

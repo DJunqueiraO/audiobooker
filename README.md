@@ -105,8 +105,10 @@ exporting an MP3. Place the editor cursor where reading should begin, then click
 while paused; **Stop** ends playback so you can choose another starting point.
 If there is no caret or selection in the editor, playback begins at the start
 of the text. A non-editable green reading caret follows the spoken position,
-freezes while paused, and disappears when playback stops. During speech
-generation Play offers **Cancel preparing**. On
+the current sentence is underlined in green, and the PDF preview follows the
+page being read in Split and Filters views. The caret and underline freeze while
+paused and disappear when playback stops. During speech generation Play offers
+**Cancel preparing**. On
 Linux, the app keeps one Wine/SAPI voice engine ready and synthesizes
 sentence-sized chunks as they are needed. Playback starts as soon as the first
 chunk is ready instead of waiting for a complete WAV, including when reading

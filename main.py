@@ -1464,14 +1464,15 @@ class DesktopApi:
             raise ValueError("Open a PDF before narrating a document.")
         self._section_bounds(section_index)
         sections = [
-            self.get_section(index)["text"]
+            self.get_section(index)
             for index in range((len(self.pages) + PAGES_PER_SECTION - 1) // PAGES_PER_SECTION)
         ]
         document_parts: list[str] = []
-        section_offsets: list[dict[str, int]] = []
+        section_offsets: list[dict[str, Any]] = []
         current_offset = 0
         start_offset: int | None = None
-        for index, section_text in enumerate(sections):
+        for index, section in enumerate(sections):
+            section_text = section["text"]
             if not section_text:
                 if index == section_index:
                     start_offset = current_offset
@@ -1486,6 +1487,8 @@ class DesktopApi:
                     "sectionIndex": index,
                     "start": current_offset,
                     "end": current_offset + len(section_text),
+                    "pageStart": section["pageStart"],
+                    "pageBreaks": section["pageBreaks"],
                     "localStart": (
                         min(max(0, character_offset), len(section_text))
                         if index == section_index
