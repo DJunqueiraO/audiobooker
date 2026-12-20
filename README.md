@@ -112,9 +112,11 @@ for the previous match, and `Escape` to close the panel. Searches are
 case-insensitive by default; enable **Match case** or **Regex** as needed.
 Find and Replace All search the full PDF, including sections not currently visible in the
 editor. Search navigation switches to the matching 50-page section and selects
-the match there, scrolling the editor to keep it in view. Press `Alt` and click in the editor to add a cursor; typing
-and backspace/delete operate at
-each cursor. Standard selection, copy, and paste behavior is retained.
+the match there, scrolling the editor to keep it in view and marking it with a
+subtle blue text glow. **Cut−** deletes the text before the editor cursor and
+**Cut+** deletes everything after it. Press `Alt` and click in the editor to add a cursor; typing
+and backspace/delete operate at each cursor. Standard selection, copy, and
+paste behavior is retained.
 Use **Editor**, **Split**, and **Filters** in the top bar to show either pane
 alone or both side by side. The filter pane previews a PDF page with blue header
 and red footer trim guides that update as the margin values change. Use the

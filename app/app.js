@@ -44,6 +44,8 @@ const state = {
   discardingSection: false,
   cursorOffset: 0,
   editorSelection: { start: 0, end: 0 },
+  findMatch: null,
+  cutCursorOffset: null,
   pauseInsertionRange: null,
   capturedReadingOffset: null,
   voiceCheckId: 0,
@@ -299,6 +301,8 @@ async function loadSection(sectionIndex) {
 function showSection(result) {
   const sectionChanged = state.totalPages && result.sectionIndex !== state.sectionIndex;
   if (sectionChanged) {
+    state.findMatch = null;
+    clearFindMatchHighlight();
     state.sectionUndo.set(state.sectionIndex, state.undo);
     state.sectionRedo.set(state.sectionIndex, state.redo);
     state.undo = state.sectionUndo.get(result.sectionIndex) || [];
@@ -510,6 +514,37 @@ function scrollEditorToSelection() {
     - editorRect.top
     - (editor.clientHeight - lineRect.height) / 2;
   editor.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+}
+
+function clearFindMatchHighlight() {
+  editor.classList.remove("find-match-active");
+}
+
+function renderFindMatchHighlight() {
+  const match = state.findMatch;
+  editor.classList.toggle(
+    "find-match-active",
+    Boolean(match && match.sectionIndex === state.sectionIndex && match.end > match.start),
+  );
+}
+
+function cutEditorAtCursor(direction) {
+  const text = editorText();
+  const cursor = Math.max(0, Math.min(
+    text.length,
+    state.cutCursorOffset ?? state.cursorOffset,
+  ));
+  state.cutCursorOffset = null;
+  const start = direction === "before" ? 0 : cursor;
+  const end = direction === "before" ? cursor : text.length;
+  if (start === end) return;
+  replaceTextRange(start, end, "");
+  const nextCursor = direction === "before" ? 0 : start;
+  setSelection(nextCursor);
+  editor.dispatchEvent(new InputEvent("input", {
+    bubbles: true,
+    inputType: "deleteByCut",
+  }));
 }
 
 function replaceTextRange(start, end, replacement) {
@@ -1066,6 +1101,8 @@ async function findNext() {
   const matches = await findMatches();
   if (matches === null) return;
   if (!matches.length) {
+    state.findMatch = null;
+    clearFindMatchHighlight();
     $("#find-status").textContent = "No matches";
     return false;
   }
@@ -1074,8 +1111,10 @@ async function findNext() {
     || matches.find((match) => match.sectionIndex > state.sectionIndex)
     || matches[0];
   if (next.sectionIndex !== state.sectionIndex && !await loadSection(next.sectionIndex)) return;
+  state.findMatch = next;
   setSelection(next.start, next.end, false);
   scrollEditorToSelection();
+  renderFindMatchHighlight();
   $("#find-input").focus();
   updateFontStatus();
   $("#find-status").textContent = `Match ${matches.indexOf(next) + 1} of ${matches.length}`;
@@ -1086,6 +1125,8 @@ async function findPrevious() {
   const matches = await findMatches();
   if (matches === null) return;
   if (!matches.length) {
+    state.findMatch = null;
+    clearFindMatchHighlight();
     $("#find-status").textContent = "No matches";
     return false;
   }
@@ -1095,8 +1136,10 @@ async function findPrevious() {
   ) || [...matches].reverse().find((match) => match.sectionIndex < state.sectionIndex)
     || matches[matches.length - 1];
   if (previous.sectionIndex !== state.sectionIndex && !await loadSection(previous.sectionIndex)) return;
+  state.findMatch = previous;
   setSelection(previous.start, previous.end, false);
   scrollEditorToSelection();
+  renderFindMatchHighlight();
   $("#find-input").focus();
   updateFontStatus();
   $("#find-status").textContent = `Match ${matches.indexOf(previous) + 1} of ${matches.length}`;
@@ -2030,10 +2073,27 @@ $("#replace-input").addEventListener("keydown", (event) => {
   else replaceCurrent();
 });
 $("#find-input").addEventListener("input", () => {
+  state.findMatch = null;
+  clearFindMatchHighlight();
   $("#find-status").textContent = $("#find-input").value
     ? "Press Enter to find the next match across the document."
     : "Find text across the entire document. Enter: next match · Shift+Enter: previous match · Escape: close.";
 });
+editor.addEventListener("scroll", renderFindMatchHighlight, { passive: true });
+editor.addEventListener("input", () => {
+  state.findMatch = null;
+  clearFindMatchHighlight();
+});
+window.addEventListener("resize", renderFindMatchHighlight);
+["#cut-before", "#cut-after"].forEach((selector) => {
+  const button = $(selector);
+  button.addEventListener("pointerdown", () => {
+    updateReadingCursor();
+    state.cutCursorOffset = state.cursorOffset;
+  });
+});
+$("#cut-before").addEventListener("click", () => cutEditorAtCursor("before"));
+$("#cut-after").addEventListener("click", () => cutEditorAtCursor("after"));
 $("#pause-insert").addEventListener("pointerdown", () => {
   const selection = window.getSelection();
   state.pauseInsertionRange = selection?.rangeCount && editor.contains(selection.anchorNode)
