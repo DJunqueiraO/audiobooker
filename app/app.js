@@ -1099,7 +1099,7 @@ function updatePreviewButton() {
     ? "<span>▶</span> Resume reading"
     : state.previewPlaying
       ? "<span>Ⅱ</span> Pause"
-    : "<span>▶</span> Play text";
+    : "<span>▶</span> Play";
   button.title = state.previewPreparing
     ? "Cancel IVONA speech synthesis"
     : state.previewPaused

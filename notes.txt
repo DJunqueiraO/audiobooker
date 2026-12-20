@@ -1,30 +1,14 @@
-Narrador de texto:
-
-- Este programa deve ler e utilizar as dlls dentro de voices/ para listar opções de voz do narrador, além das vozes default do sistema operacional
-
-- Em termos de layout, o layout será darkmode mas moderno simplista, com uma textarea para carregar o texto de um pdf e um botão para gerar o áudio do texto carregado. e um dropdown para selecionar a voz do narrador.
-
-- Faça o programa atual em webview com python para renderizar a página web, não é para utilizar a biblioteca flet.
-
-- Em .old analise o programa flet_pdf_format_text_filter, o programa atual não deve imitar a parte de depender de fletui, mas este exemplo serve para a funcionalidade atual, ou seja, o programa deve ser capaz de ler um arquivo pdf e o filtrar, removendo rodapés e cabeçalhos e tamanhos/tipos de texto expecíficos, para que isso seja feito adicione um botão "filters"
-
-- Ao clicar em "filters", o usuário é mandado pra uma segunda página onde ele pode escolher togglar as opções de filtro para o texto lido, em filters, deve ser possivel, cortar o cabeçalho em determinada altura parametrizável, cortar o rodapé em determinada altura parametrizável, deve ter também uma lista de tipos e tamanhos de texto que ocorreram no texto pdf lido, o usuário deve poder filtrar para que alguns deles desapareçam do texto, ou para que apenas alguns selecionados apareçam, toggle on/off
-
-- O usuário deve poder salvar em algumas opções, salvar o texto filtrado em txt, salvar em áudio mp3 com a voz selecionada
-
-- Adicione um botão também "pronunciation" que ao clicar muda a pagina para a página de pronunciation que terá uma lista de correção de pronúncia em json, cada item dessa lista conterá uma palavra chave, e para a palavra uma outra palavra, por ex: [..."nega": {"pronouce": "néga", "activated": true}, " servos": {"pronounce": " sérvos", "activated": true}...], onde "nega" ou " servos" é a sentença no texto, e pronounce é a forma como o leitor de voz o lerá, e activated é se esta ativado ou não, em pronunciation, essa lista deve aparecer com todos os items um togle pra ativar ou não elementos individuais, ou para ativar todos, um botão para adicionar itens, para salvar a lista de pronuncia, e para remover items da lista
-
-- O programa deve ser todo em inglês por padrão inclusive documentação em doc/
-
-- No textarea principal com o texto filtrado devo poder usar as convenções de Find e Replace e ReplaceAll, para buscar sentenças e apagá-las ou substituilas, adicione também uma busca avançada que usa regex para buscar sentenças que passam no regex
-
-- Implemente também convenções úteis de editor de codigo como segurar Alt para selecionar multiplos cursores como no visual studio code, além de outras convenções cmuns como ctrl + z para desfazer, ctrl + y para refazer, ctrl + c para copiar, ctrl + v para colar, ctrl + a para selecionar tudo, ctrl + f para buscar, ctrl + h para substituir, ctrl + s para salvar, e ctrl + shift + s para salvar como.
-
-- Deve ter também ao lado do dropdown de seleção de vóz, um controlador da velocidade e tom da voz, com sliders para ajustar a velocidade e o tom da voz do narrador.
-
-- Deve ser possível também adicionar ao texto marcadores de pausa, como [PAUSE: <time>], onde <time> é o tempo em segundos que o narrador deve pausar antes de continuar a leitura do texto(também deve aceitar frações de segundo como 0.1).
+Ajsutes:
+- Em Play, quando eu der play e estiver narrando o texto, coloque um cursor adicional de leitura do texto em verde, que vai andando junto com a narração, e que vai parar quando eu der pause ou stop na narração. Esse cursor adicional não deve ser editável, ele é apenas um cursor de leitura do texto narrado que some ao parar a narração ,serve para que o usuário enxerge o ponto da narração.
 
 
+Feature persistência a aplicação.
+- Use pywebview para persistir as configurações do usuário em um arquivo JSON.
 
+- As configurações devem persistir mesmo fechando e reabrindo a aplicação.
 
-Ajustes: 1. coloque o botão export mp3 ao lado de save as text, 2. adicione antes de export mp3 um botão play para tocar o texto sem exportar para fins de teste, 3. no lugar onde voce colocou "Your filtered text is ready to ..." coloque um label que em tempo real, a cada seleção do cursor no texto filtrado, diz qual é o font style do texto que estou selecionando, para que em filters, eu saiba qual texto eu quero filtrar. 4. Faça com que o texto dentro do texto filtrado, na medida do possível, use a fonte, tamanho e estilo originais, para facilitar edição
+- Em configurações, adicione uma opção para continuar de onde parei que caso ligada, o ultimo pdf lido, os filtros a voz, tudo em geral da aplicação volta no mesmo estado mesmo que o usuário feche a aplicação e abra novamente. Essa opção por default fica ligada.
+
+- Deve ser possível salvar os filters em json e carregá-los também por isso em filters adicione os botões Save filters e Load filters, que vão salvar e carregar os filtros em json.
+
+- Em dictionary, adicione, além de salvar a opção carregar o dicionário em json também, com os botões Save dictionary e Load dictionary.
