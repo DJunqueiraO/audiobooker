@@ -61,8 +61,13 @@ in seconds.
 When PDF text is loaded, the editor preserves extracted font family, size, and
 bold/italic hints as editable rich-text runs where the local webview has a
 matching font available. Selecting text or placing the caret displays the
-corresponding PDF font style. Inserted text generally inherits the surrounding
-style; the PDF's embedded font data itself is not installed or embedded.
+corresponding PDF font style. Use **Filter this style** beside the font label to
+toggle that style off in the source PDF text; the editor asks before reloading
+the PDF if there are unsaved editor changes. Inserted text generally inherits
+the surrounding style; the PDF's embedded font data itself is not installed or
+embedded.
+
+The desktop application window uses `assets/icon.svg` as its icon.
 
 The `voices` directory is scanned for bundled SAPI voice DLL names so those
 voices can be shown alongside system voices. A DLL cannot be loaded as a

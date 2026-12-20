@@ -466,7 +466,10 @@ def main() -> None:
         background_color="#101114",
     )
     api.window = window
-    webview.start(debug=os.environ.get("TEXT_READER_DEBUG") == "1")
+    webview.start(
+        debug=os.environ.get("TEXT_READER_DEBUG") == "1",
+        icon=str(APP_ROOT / "assets" / "icon.svg"),
+    )
 
 
 if __name__ == "__main__":

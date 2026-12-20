@@ -1,7 +1,19 @@
 const $ = (selector, context = document) => context.querySelector(selector);
 const editor = $("#editor");
 const toast = $("#toast");
-const state = { styles: [], pronunciations: [], undo: [], redo: [], lastValue: "", cursors: [], previewPlaying: false };
+const state = {
+  styles: [],
+  pronunciations: [],
+  undo: [],
+  redo: [],
+  lastValue: "",
+  pdfFilteredSnapshot: null,
+  selectedStyles: new Set(),
+  quickStyleIds: [],
+  quickFilterSticky: false,
+  cursors: [],
+  previewPlaying: false,
+};
 let toastTimer;
 
 function notify(message, error = false) {
@@ -146,10 +158,11 @@ function replaceTextRange(start, end, replacement) {
   selection.addRange(caret);
 }
 
-function updateFontStatus() {
+function updateFontStatus(buttonStyleIds = null) {
   const text = editorText();
   if (!text.length) {
     $("#font-status").textContent = "Select text or place the cursor to inspect its PDF font style.";
+    updateStyleFilterButton(buttonStyleIds || (state.quickFilterSticky ? state.quickStyleIds : []));
     return;
   }
   const { start, end } = selectionOffsets();
@@ -162,17 +175,40 @@ function updateFontStatus() {
   });
   const unique = new Map();
   selected.forEach((span) => {
+    unique.set(span.dataset.styleId, {
+      id: span.dataset.styleId,
+      font: span.dataset.font,
+      size: Number(span.dataset.size),
+      bold: span.dataset.bold === "true",
+      italic: span.dataset.italic === "true",
+    });
+  });
+  const styleLabels = new Set();
+  unique.forEach((fontStyle) => {
     const style = [
-      span.dataset.font,
-      `${Number(span.dataset.size).toFixed(1)} pt`,
-      span.dataset.bold === "true" ? "Bold" : "",
-      span.dataset.italic === "true" ? "Italic" : "",
+      fontStyle.font,
+      `${fontStyle.size.toFixed(1)} pt`,
+      fontStyle.bold ? "Bold" : "",
+      fontStyle.italic ? "Italic" : "",
     ].filter(Boolean).join(" · ");
-    unique.set(style, true);
+    styleLabels.add(style);
   });
   $("#font-status").textContent = unique.size
-    ? `PDF font style: ${[...unique.keys()].join("  /  ")}`
+    ? `PDF font style: ${[...styleLabels].join("  /  ")}`
     : "Unstyled text (not extracted from a PDF).";
+  const filterButtonStyles = buttonStyleIds
+    || (state.quickFilterSticky ? state.quickStyleIds : [...unique.keys()]);
+  updateStyleFilterButton(filterButtonStyles);
+}
+
+function updateStyleFilterButton(styleIds) {
+  const button = $("#filter-current-style");
+  const allEnabled = styleIds.length > 0 && styleIds.every((id) => state.selectedStyles.has(id));
+  button.disabled = !styleIds.length || !state.styles.length;
+  button.setAttribute("aria-pressed", String(allEnabled));
+  button.textContent = allEnabled
+    ? "Style filtered"
+    : styleIds.length > 1 ? `Filter ${styleIds.length} styles` : "Filter this style";
 }
 
 function navigate(page) {
@@ -194,7 +230,7 @@ function renderStyles() {
   }
   list.innerHTML = state.styles.map((style) => `
     <label class="style-row">
-      <input type="checkbox" class="style-checkbox" value="${escapeHtml(style.id)}">
+      <input type="checkbox" class="style-checkbox" value="${escapeHtml(style.id)}" ${state.selectedStyles.has(style.id) ? "checked" : ""}>
       <span class="font-name" title="${escapeHtml(style.font)}">${escapeHtml(style.font)}</span>
       <span class="font-size">${Number(style.size).toFixed(1)} pt</span>
       <span class="font-count">${style.count.toLocaleString()} chars</span>
@@ -226,7 +262,7 @@ function filterOptions() {
     headerHeight: Number($("#header-height").value) || 0,
     footerHeight: Number($("#footer-height").value) || 0,
     styleMode: $("#style-mode").value,
-    selectedStyles: [...document.querySelectorAll(".style-checkbox:checked")].map((item) => item.value),
+    selectedStyles: [...state.selectedStyles],
   };
 }
 
@@ -235,10 +271,15 @@ async function openPdf() {
     const result = await window.pywebview.api.open_pdf();
     if (result.cancelled) return;
     state.styles = result.styles;
+    state.selectedStyles.clear();
+    state.quickStyleIds = [];
+    state.quickFilterSticky = false;
+    $("#style-mode").value = "exclude";
     renderStyledText(result.text, result.runs);
     state.undo = [];
     state.redo = [];
     state.lastValue = editorSnapshot();
+    state.pdfFilteredSnapshot = state.lastValue;
     state.cursors = [];
     updateCursorStatus();
     setSelection(0);
@@ -253,22 +294,65 @@ async function openPdf() {
   }
 }
 
-async function applyFilters() {
+async function applyFilters(quickStyleIds = null) {
+  if (quickStyleIds === null) {
+    state.quickStyleIds = [];
+    state.quickFilterSticky = false;
+  }
   try {
     const result = await window.pywebview.api.apply_filters(filterOptions());
     recordUndo();
     renderStyledText(result.text, result.runs);
     state.lastValue = editorSnapshot();
+    state.pdfFilteredSnapshot = state.lastValue;
     state.cursors = [];
     updateCursorStatus();
     setSelection(0);
     updateWordCount();
-    updateFontStatus();
+    updateFontStatus(quickStyleIds);
     navigate("editor");
     notify("PDF filters applied.");
+    return true;
   } catch (error) {
     notify(error.message || String(error), true);
+    return false;
   }
+}
+
+async function toggleCurrentStyleFilter() {
+  const { start, end } = selectionOffsets();
+  const selectedIds = [...new Set([...editor.querySelectorAll("span[data-style-id]")].filter((span) => {
+    const spanStart = offsetAtPoint(span, 0);
+    const spanEnd = spanStart + span.textContent.length;
+    return start === end
+      ? (start >= spanStart && start < spanEnd) || (start === editorText().length && end === spanEnd)
+      : spanEnd > start && spanStart < end;
+  }).map((span) => span.dataset.styleId))];
+  const ids = state.quickFilterSticky && state.quickStyleIds.length ? state.quickStyleIds : selectedIds;
+  if (!ids.length || !state.styles.length) return;
+  if (state.pdfFilteredSnapshot !== null && editorSnapshot() !== state.pdfFilteredSnapshot
+      && !window.confirm("Applying this font filter reloads the text from the source PDF and replaces the current editor contents. Continue?")) {
+    return;
+  }
+  const enableFilter = !ids.every((id) => state.selectedStyles.has(id));
+  if (enableFilter && $("#style-mode").value === "include") {
+    state.selectedStyles.clear();
+    $("#style-mode").value = "exclude";
+  }
+  ids.forEach((id) => enableFilter ? state.selectedStyles.add(id) : state.selectedStyles.delete(id));
+  renderStyles();
+  updateStyleFilterButton(ids);
+  const applied = await applyFilters(ids);
+  if (!applied) {
+    ids.forEach((id) => enableFilter ? state.selectedStyles.delete(id) : state.selectedStyles.add(id));
+    renderStyles();
+    updateStyleFilterButton(ids);
+    return;
+  }
+  state.quickStyleIds = ids;
+  state.quickFilterSticky = enableFilter;
+  updateFontStatus(ids);
+  notify(enableFilter ? "Selected PDF font style filtered out." : "Selected PDF font style restored.");
 }
 
 function setFindPanel(replace) {
@@ -461,6 +545,14 @@ document.querySelectorAll("[data-back]").forEach((button) => button.addEventList
 $("#open-pdf").addEventListener("click", openPdf);
 $("#filters-open-pdf").addEventListener("click", openPdf);
 $("#apply-filters").addEventListener("click", applyFilters);
+$("#filter-current-style").addEventListener("click", toggleCurrentStyleFilter);
+$("#style-list").addEventListener("change", (event) => {
+  const checkbox = event.target.closest(".style-checkbox");
+  if (!checkbox) return;
+  if (checkbox.checked) state.selectedStyles.add(checkbox.value);
+  else state.selectedStyles.delete(checkbox.value);
+  updateFontStatus();
+});
 $("#export-text").addEventListener("click", () => saveText("filtered-text.txt", true));
 $("#export-audio").addEventListener("click", exportAudio);
 $("#play-audio").addEventListener("click", togglePreview);
@@ -521,6 +613,10 @@ editor.addEventListener("blur", () => {
   updateCursorStatus();
 });
 editor.addEventListener("click", (event) => {
+  if (state.quickFilterSticky) {
+    state.quickFilterSticky = false;
+    updateFontStatus();
+  }
   if (!event.altKey) {
     if (state.cursors.length) {
       state.cursors = [];
@@ -533,6 +629,11 @@ editor.addEventListener("click", (event) => {
   state.cursors.push(start);
   state.cursors = [...new Set(state.cursors)];
   updateCursorStatus();
+});
+editor.addEventListener("keyup", () => {
+  if (!state.quickFilterSticky) return;
+  state.quickFilterSticky = false;
+  updateFontStatus();
 });
 editor.addEventListener("beforeinput", (event) => {
   if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") {
