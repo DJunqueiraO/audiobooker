@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import copy
+import difflib
 import os
 import re
 import select
@@ -477,20 +478,24 @@ def filter_pdf_document(
     start_page: int = 0,
     page_count: int | None = None,
 ) -> dict[str, Any]:
-    selected_styles = set(options.get("selectedStyles", []))
+    selected_styles = set(options.get("selectedStyles") or [])
     include_only = options.get("styleMode") == "include"
     header = max(0.0, float(options.get("headerHeight", 0) or 0))
     footer = max(0.0, float(options.get("footerHeight", 0) or 0))
-    ignored_styles = {
-        style["id"]
-        for style in styles
-        if (style["id"] in selected_styles) != include_only
-    }
+    ignored_styles = (
+        {
+            style["id"]
+            for style in (styles or [])
+            if (style["id"] in selected_styles) != include_only
+        }
+        if selected_styles
+        else set()
+    )
 
     page_start = max(0, min(start_page, len(pages)))
     page_stop = len(pages) if page_count is None else min(len(pages), page_start + max(0, page_count))
     extracted_pages: list[list[dict[str, Any] | None]] = []
-    for page in pages[page_start:page_stop]:
+    for page_index, page in enumerate(pages[page_start:page_stop], page_start):
         height = float(page["height"])
         visible: list[dict[str, Any]] = []
         for char in page["chars"]:
@@ -499,7 +504,7 @@ def filter_pdf_document(
                 continue
             if char["top"] < header or char["bottom"] > height - footer:
                 continue
-            visible.append(char)
+            visible.append({**char, "_page": page_index, "_page_height": height})
         visible.sort(key=lambda char: (round(char["bottom"], 1), char["x0"]))
 
         lines: list[list[dict[str, Any]]] = []
@@ -561,9 +566,19 @@ def filter_pdf_document(
             "size": char["size"],
             "bold": char.get("bold", False),
             "italic": char.get("italic", False),
+            "page": char["_page"],
+            "top": float(char["top"]),
+            "bottom": float(char["bottom"]),
+            "pageHeight": char["_page_height"],
         }
-        if runs and runs[-1]["end"] == offset and all(runs[-1][key] == style[key] for key in style):
+        if (
+            runs
+            and runs[-1]["end"] == offset
+            and all(runs[-1][key] == style[key] for key in ("id", "font", "size", "bold", "italic", "page", "pageHeight"))
+        ):
             runs[-1]["end"] += len(value)
+            runs[-1]["top"] = min(runs[-1]["top"], style["top"])
+            runs[-1]["bottom"] = max(runs[-1]["bottom"], style["bottom"])
         else:
             runs.append({"start": offset, "end": offset + len(value), **style})
         offset += len(value)
@@ -1305,11 +1320,22 @@ class DesktopApi:
     ) -> dict[str, bool]:
         start_page, page_count = self._section_bounds(section_index)
         page_end = start_page + page_count
+        has_saved_edit = section_index in self.section_edits
         previous_document = self.get_section(section_index)
+        normalized_breaks = sorted(
+            {int(offset) for offset in page_breaks if isinstance(offset, int) and 0 < offset < len(text)}
+        )
+        if (
+            not has_saved_edit
+            and previous_document["text"] == text
+            and previous_document["runs"] == runs
+            and previous_document["pageBreaks"] == normalized_breaks
+        ):
+            return {"saved": True}
         if (
             previous_document["text"] != text
             or previous_document["runs"] != runs
-            or previous_document["pageBreaks"] != page_breaks
+            or previous_document["pageBreaks"] != normalized_breaks
         ):
             self.document_redo.clear()
         valid_runs = [
@@ -1321,15 +1347,163 @@ class DesktopApi:
         self.section_edits[section_index] = {
             "text": text,
             "runs": valid_runs,
-            "pageBreaks": sorted(
-                {int(offset) for offset in page_breaks if isinstance(offset, int) and 0 < offset < len(text)}
-            ),
+            "pageBreaks": normalized_breaks,
             "pageStart": start_page,
             "pageEnd": page_end,
             "totalPages": len(self.pages),
             "pagesPerSection": PAGES_PER_SECTION,
         }
         return {"saved": True}
+
+    @staticmethod
+    def _restore_edited_run_geometry(
+        document: dict[str, Any], original_document: dict[str, Any]
+    ) -> dict[str, Any]:
+        original_runs = original_document.get("runs") or []
+        if not original_runs:
+            return document
+
+        matcher = difflib.SequenceMatcher(
+            None,
+            original_document["text"],
+            document["text"],
+            autojunk=True,
+        )
+        aligned_runs = []
+        for run in document.get("runs") or []:
+            if all(key in run for key in ("top", "bottom", "pageHeight")):
+                aligned_runs.append(run)
+                continue
+            best_match = None
+            best_length = 0
+            for original_start, edited_start, length in matcher.get_matching_blocks():
+                edited_end = edited_start + length
+                overlap_start = max(int(run["start"]), edited_start)
+                overlap_end = min(int(run["end"]), edited_end)
+                if overlap_end <= overlap_start:
+                    continue
+                source_start = original_start + overlap_start - edited_start
+                source_end = source_start + overlap_end - overlap_start
+                for original_run in original_runs:
+                    if original_run.get("id") != run.get("id"):
+                        continue
+                    if not all(key in original_run for key in ("top", "bottom", "pageHeight")):
+                        continue
+                    original_overlap = min(source_end, int(original_run["end"])) - max(
+                        source_start, int(original_run["start"])
+                    )
+                    if original_overlap > best_length:
+                        best_match = original_run
+                        best_length = original_overlap
+            aligned_runs.append({**run, **{
+                key: best_match[key]
+                for key in ("page", "top", "bottom", "pageHeight")
+                if best_match is not None and key in best_match
+            }})
+        return {**document, "runs": aligned_runs}
+
+    @staticmethod
+    def _filter_edited_section_styles(
+        document: dict[str, Any], options: dict[str, Any]
+    ) -> dict[str, Any]:
+        text = document["text"]
+        selected_styles = set(options.get("selectedStyles") or [])
+        include_only = options.get("styleMode") == "include"
+        excluded_styles: set[str] = set()
+        if selected_styles and not include_only:
+            excluded_styles = selected_styles
+        elif selected_styles and include_only:
+            all_run_styles = {run.get("id") for run in (document.get("runs") or []) if run.get("id")}
+            excluded_styles = all_run_styles - selected_styles
+        header = max(0.0, float(options.get("headerHeight", 0) or 0))
+        footer = max(0.0, float(options.get("footerHeight", 0) or 0))
+
+        def should_remove_run(run: dict[str, Any]) -> bool:
+            if run.get("id") in excluded_styles:
+                return True
+            try:
+                top = float(run["top"])
+                bottom = float(run["bottom"])
+                page_height = float(run["pageHeight"])
+            except (KeyError, TypeError, ValueError):
+                return False
+            return top < header or bottom > page_height - footer
+
+        runs = document.get("runs") or []
+        removed_ranges = sorted(
+            (
+                max(0, int(run["start"])),
+                min(len(text), int(run["end"])),
+            )
+            for run in runs
+            if should_remove_run(run)
+            and int(run["end"]) > 0
+            and int(run["start"]) < len(text)
+        )
+
+        merged_ranges: list[tuple[int, int]] = []
+        for start, end in removed_ranges:
+            if end <= start:
+                continue
+            if merged_ranges and start <= merged_ranges[-1][1]:
+                merged_ranges[-1] = (merged_ranges[-1][0], max(merged_ranges[-1][1], end))
+            else:
+                merged_ranges.append((start, end))
+        if not merged_ranges:
+            return document
+
+        kept_ranges: list[tuple[int, int, int]] = []
+        source_cursor = 0
+        output_cursor = 0
+        for start, end in merged_ranges:
+            if start > source_cursor:
+                kept_ranges.append((source_cursor, start, output_cursor))
+                output_cursor += start - source_cursor
+            source_cursor = max(source_cursor, end)
+        if source_cursor < len(text):
+            kept_ranges.append((source_cursor, len(text), output_cursor))
+
+        parts: list[str] = []
+        output_runs: list[dict[str, Any]] = []
+        for start, end, output_start in kept_ranges:
+            parts.append(text[start:end])
+            for run in runs:
+                overlap_start = max(start, int(run["start"]))
+                overlap_end = min(end, int(run["end"]))
+                if overlap_end <= overlap_start:
+                    continue
+                adjusted_run = {
+                    **run,
+                    "start": output_start + overlap_start - start,
+                    "end": output_start + overlap_end - start,
+                }
+                if (
+                    output_runs
+                    and output_runs[-1]["end"] == adjusted_run["start"]
+                    and output_runs[-1].get("id") == adjusted_run.get("id")
+                ):
+                    output_runs[-1]["end"] = adjusted_run["end"]
+                else:
+                    output_runs.append(adjusted_run)
+
+        def mapped_offset(offset: int) -> int:
+            removed_before = 0
+            for start, end in merged_ranges:
+                if offset <= start:
+                    break
+                removed_before += min(offset, end) - start
+                if offset <= end:
+                    break
+            return max(0, offset - removed_before)
+
+        return {
+            **document,
+            "text": "".join(parts),
+            "runs": output_runs,
+            "pageBreaks": sorted(
+                {mapped_offset(offset) for offset in document["pageBreaks"]}
+            ),
+        }
 
     def discard_section(self, section_index: int) -> dict[str, Any]:
         start_page, page_count = self._section_bounds(section_index)
@@ -1387,6 +1561,7 @@ class DesktopApi:
         if not self.pages:
             raise ValueError("Open a PDF before applying filters.")
         self._section_bounds(section_index)
+        previous_options = self.filter_options
         self.filter_undo.append(
             {
                 "options": copy.deepcopy(self.filter_options),
@@ -1397,7 +1572,23 @@ class DesktopApi:
             self.filter_undo.pop(0)
         self.filter_redo.clear()
         self.filter_options = _normalize_filter_options(options)
-        self.section_edits.clear()
+        updated_edits = {}
+        for index, document in self.section_edits.items():
+            if not all(
+                all(key in run for key in ("top", "bottom", "pageHeight"))
+                for run in (document.get("runs") or [])
+            ):
+                page_start, page_count = self._section_bounds(index)
+                original_document = filter_pdf_document(
+                    self.pages,
+                    self.styles,
+                    previous_options,
+                    page_start,
+                    page_count,
+                )
+                document = self._restore_edited_run_geometry(document, original_document)
+            updated_edits[index] = self._filter_edited_section_styles(document, self.filter_options)
+        self.section_edits = updated_edits
         self.document_undo.clear()
         self.document_redo.clear()
         return {**self.get_section(section_index), "filterOptions": copy.deepcopy(self.filter_options)}

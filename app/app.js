@@ -42,12 +42,15 @@ const state = {
   previewRequestId: 0,
   discardingSection: false,
   cursorOffset: 0,
+  editorSelection: { start: 0, end: 0 },
+  pauseInsertionRange: null,
   capturedReadingOffset: null,
   voiceCheckId: 0,
 };
 let toastTimer;
 let sessionPersistTimer;
 let sessionPersistChain = Promise.resolve();
+let pausePersistChain = Promise.resolve();
 
 function notify(message, error = false) {
   toast.textContent = message;
@@ -134,6 +137,10 @@ function renderStyledText(text, runs = [], pageBreaks = [], pageStart = 0) {
       span.dataset.size = String(run.size);
       span.dataset.bold = String(Boolean(run.bold));
       span.dataset.italic = String(Boolean(run.italic));
+      if (Number.isFinite(Number(run.page))) span.dataset.page = String(run.page);
+      if (Number.isFinite(Number(run.top))) span.dataset.top = String(run.top);
+      if (Number.isFinite(Number(run.bottom))) span.dataset.bottom = String(run.bottom);
+      if (Number.isFinite(Number(run.pageHeight))) span.dataset.pageHeight = String(run.pageHeight);
       span.style.fontFamily = `"${String(run.font).replace(/["\\]/g, "")}", sans-serif`;
       span.style.fontSize = `${Number(run.size)}pt`;
       if (run.bold) span.style.fontWeight = "700";
@@ -198,10 +205,25 @@ function readEditorRuns() {
         size: Number(parent.dataset.size),
         bold: parent.dataset.bold === "true",
         italic: parent.dataset.italic === "true",
+        ...(Number.isFinite(Number(parent.dataset.page)) ? { page: Number(parent.dataset.page) } : {}),
+        ...(Number.isFinite(Number(parent.dataset.top)) ? { top: Number(parent.dataset.top) } : {}),
+        ...(Number.isFinite(Number(parent.dataset.bottom)) ? { bottom: Number(parent.dataset.bottom) } : {}),
+        ...(Number.isFinite(Number(parent.dataset.pageHeight)) ? { pageHeight: Number(parent.dataset.pageHeight) } : {}),
       };
       const previous = runs[runs.length - 1];
-      if (previous && previous.end === run.start && previous.id === run.id) previous.end = run.end;
-      else runs.push(run);
+      if (
+        previous
+        && previous.end === run.start
+        && previous.id === run.id
+        && previous.page === run.page
+        && previous.pageHeight === run.pageHeight
+      ) {
+        previous.end = run.end;
+        if (Number.isFinite(run.top)) previous.top = Number.isFinite(previous.top) ? Math.min(previous.top, run.top) : run.top;
+        if (Number.isFinite(run.bottom)) previous.bottom = Number.isFinite(previous.bottom) ? Math.max(previous.bottom, run.bottom) : run.bottom;
+      } else {
+        runs.push(run);
+      }
     }
     offset += node.length;
   }
@@ -445,13 +467,17 @@ function selectionOffsets() {
 function updateReadingCursor() {
   const selection = window.getSelection();
   if (!selection || !selection.rangeCount || !editor.contains(selection.anchorNode)) return;
+  const { start, end } = selectionOffsets();
+  state.editorSelection = { start, end };
   state.cursorOffset = offsetAtPoint(selection.anchorNode, selection.anchorOffset);
 }
 
 function setSelection(start, end = start) {
   const length = editorText().length;
-  const first = pointAtOffset(Math.min(length, Math.max(0, start)));
-  const last = pointAtOffset(Math.min(length, Math.max(0, end)));
+  const selectionStart = Math.min(length, Math.max(0, start));
+  const selectionEnd = Math.min(length, Math.max(0, end));
+  const first = pointAtOffset(selectionStart);
+  const last = pointAtOffset(selectionEnd);
   const range = document.createRange();
   range.setStart(first.node, first.offset);
   range.setEnd(last.node, last.offset);
@@ -459,6 +485,8 @@ function setSelection(start, end = start) {
   selection.removeAllRanges();
   selection.addRange(range);
   editor.focus();
+  state.editorSelection = { start: selectionStart, end: selectionEnd };
+  state.cursorOffset = selectionStart;
 }
 
 function replaceTextRange(start, end, replacement) {
@@ -684,18 +712,21 @@ function persistSessionState() {
   const operation = sessionPersistChain.then(() =>
     window.pywebview.api.persist_session_state(snapshot),
   );
-  sessionPersistChain = operation.catch((error) => {
-    notify(error.message || String(error), true);
-  });
-  return sessionPersistChain;
+  sessionPersistChain = operation.catch(() => {});
+  return operation;
 }
 
 function scheduleSessionPersist() {
   if (state.restoringSession) return;
   clearTimeout(sessionPersistTimer);
   sessionPersistTimer = setTimeout(() => {
-    persistSessionState();
+    void persistSessionState().catch((error) => notify(error.message || String(error), true));
   }, 350);
+}
+
+function flushSessionPersist() {
+  clearTimeout(sessionPersistTimer);
+  void persistSessionState().catch((error) => notify(error.message || String(error), true));
 }
 
 function restoreSessionState(saved) {
@@ -829,10 +860,6 @@ async function openPdf() {
 }
 
 async function applyFilters(quickStyleIds = null) {
-  if ((state.editedSections.size || state.hasEdits)
-      && !window.confirm("Applying filters reloads the full PDF and discards editor changes made in all sections. Continue?")) {
-    return false;
-  }
   if (quickStyleIds === null) {
     state.quickStyleIds = [];
     state.quickFilterSticky = false;
@@ -871,6 +898,7 @@ async function toggleCurrentStyleFilter() {
   }).map((span) => span.dataset.styleId))];
   const ids = state.quickFilterSticky && state.quickStyleIds.length ? state.quickStyleIds : selectedIds;
   if (!ids.length || !state.styles.length) return;
+  const previousOptions = filterOptions();
   const enableFilter = !ids.every((id) => state.selectedStyles.has(id));
   if (enableFilter && $("#style-mode").value === "include") {
     state.selectedStyles.clear();
@@ -881,7 +909,7 @@ async function toggleCurrentStyleFilter() {
   updateStyleFilterButton(ids);
   const applied = await applyFilters(ids);
   if (!applied) {
-    ids.forEach((id) => enableFilter ? state.selectedStyles.delete(id) : state.selectedStyles.add(id));
+    restoreFilterOptions(previousOptions);
     renderStyles();
     updateStyleFilterButton(ids);
     return;
@@ -1147,6 +1175,27 @@ function utf16OffsetFromCodePoints(text, codePointOffset) {
   return Array.from(text).slice(0, Math.max(0, codePointOffset)).join("").length;
 }
 
+function sentenceBounds(text, offset) {
+  const characters = Array.from(text);
+  const position = Math.max(0, Math.min(characters.length, offset));
+  let start = 0;
+  for (let index = 0; index < characters.length; index += 1) {
+    if (!".!?…".includes(characters[index])) continue;
+    if (characters[index] === "."
+      && /\d/.test(characters[index - 1] || "")
+      && /\d/.test(characters[index + 1] || "")) continue;
+    let end = index + 1;
+    while (".!?…".includes(characters[end] || "")) end += 1;
+    while (["'", "\"", ")", "]", "}", "”", "’"].includes(characters[end] || "")) end += 1;
+    let nextStart = end;
+    while (/\s/.test(characters[nextStart] || "")) nextStart += 1;
+    if (position <= nextStart) return [start, end];
+    start = nextStart;
+    index = end - 1;
+  }
+  return [start, characters.length];
+}
+
 function updateReadingProgressUnderline(startOffset, endOffset) {
   const layer = $("#reading-underline-layer");
   layer.replaceChildren();
@@ -1205,9 +1254,6 @@ function updateReadingCaret(offset) {
     const location = map.sectionOffsets.find(
       (entry) => sourceOffset >= entry.start && sourceOffset <= entry.end,
     );
-    const visibleSection = map.sectionOffsets.find(
-      (entry) => entry.sectionIndex === state.sectionIndex,
-    );
     if (!location || location.sectionIndex !== state.sectionIndex) {
       marker.classList.add("hidden");
       if (location) {
@@ -1216,34 +1262,27 @@ function updateReadingCaret(offset) {
           location.localStart + sourceOffset - location.start,
         );
       }
-      if (visibleSection && sourceOffset >= visibleSection.end) {
-        updateReadingProgressUnderline(
-          utf16OffsetFromCodePoints(editorText(), visibleSection.localStart),
-          utf16OffsetFromCodePoints(editorText(), visibleSection.localStart + visibleSection.end - visibleSection.start),
-        );
-      } else {
-        $("#reading-underline-layer").replaceChildren();
-      }
+      $("#reading-underline-layer").replaceChildren();
       return;
     }
     const localCodePointOffset = location.localStart
       + Math.max(0, Math.min(location.end - location.start, sourceOffset - location.start));
     const sectionText = editorText();
     const localOffset = utf16OffsetFromCodePoints(sectionText, localCodePointOffset);
-    const progressEnd = location.localStart
-      + Math.max(0, Math.min(location.end - location.start, sourceOffset - location.start));
+    const [sentenceStart, sentenceEnd] = sentenceBounds(sectionText, localCodePointOffset);
     updateReadingProgressUnderline(
-      utf16OffsetFromCodePoints(sectionText, location.localStart),
-      utf16OffsetFromCodePoints(sectionText, progressEnd),
+      utf16OffsetFromCodePoints(sectionText, sentenceStart),
+      utf16OffsetFromCodePoints(sectionText, sentenceEnd),
     );
     followReadingPdfPage(location, localCodePointOffset);
     updateReadingCaretPosition(marker, localOffset, sectionText);
   } else {
     const sectionText = editorText();
     const localOffset = map.plainStartOffset + utf16OffsetFromCodePoints(map.sourceText, sourceOffset);
+    const [sentenceStart, sentenceEnd] = sentenceBounds(sectionText, localOffset);
     updateReadingProgressUnderline(
-      map.plainStartOffset,
-      map.plainStartOffset + utf16OffsetFromCodePoints(map.sourceText, sourceOffset),
+      utf16OffsetFromCodePoints(sectionText, sentenceStart),
+      utf16OffsetFromCodePoints(sectionText, sentenceEnd),
     );
     updateReadingCaretPosition(marker, localOffset, sectionText);
   }
@@ -1743,8 +1782,12 @@ $("#continue-where-left-off").addEventListener("change", async (event) => {
 });
 window.addEventListener("resize", renderTrimPreview);
 window.addEventListener("pagehide", () => {
-  clearTimeout(sessionPersistTimer);
-  persistSessionState();
+  flushSessionPersist();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    flushSessionPersist();
+  }
 });
 document.addEventListener("selectionchange", updateReadingCursor);
 editor.addEventListener("click", updateReadingCursor);
@@ -1759,12 +1802,41 @@ $("#find-close").addEventListener("click", () => $("#find-panel").classList.add(
 $("#find-next").addEventListener("click", findNext);
 $("#replace-one").addEventListener("click", replaceCurrent);
 $("#replace-all").addEventListener("click", replaceEveryMatch);
-$("#pause-insert").addEventListener("click", () => {
-  const { start, end } = selectionOffsets();
+$("#pause-insert").addEventListener("pointerdown", () => {
+  const selection = window.getSelection();
+  state.pauseInsertionRange = selection?.rangeCount && editor.contains(selection.anchorNode)
+    ? selectionOffsets()
+    : { ...state.editorSelection };
+});
+$("#pause-insert").addEventListener("pointercancel", () => {
+  state.pauseInsertionRange = null;
+});
+$("#pause-insert").addEventListener("click", async () => {
+  const { start, end } = state.pauseInsertionRange || state.editorSelection;
+  state.pauseInsertionRange = null;
+  const marker = "[PAUSE: 1]";
   recordUndo();
-  replaceTextRange(start, end, "[PAUSE: 1]");
+  replaceTextRange(start, end, marker);
+  setSelection(start + marker.length);
+  state.editorSelection = { start: start + marker.length, end: start + marker.length };
   state.lastValue = editorSnapshot();
+  state.editorRevision += 1;
+  state.hasEdits = true;
   updateWordCount();
+  updateFontStatus();
+  clearTimeout(sessionPersistTimer);
+  const saveOperation = pausePersistChain.then(async () => {
+    const result = await persistSessionState();
+    if (result?.saved === false) {
+      notify("Pause inserted. Session persistence is disabled in Settings.");
+    } else {
+      notify("Pause inserted and saved.");
+    }
+  });
+  pausePersistChain = saveOperation.catch((error) => {
+    notify(`Pause was inserted, but could not be saved: ${error.message || String(error)}`, true);
+  });
+  await pausePersistChain;
 });
 $("#add-pronunciation").addEventListener("click", () => {
   state.pronunciations = readPronunciationsFromForm();
@@ -1841,6 +1913,7 @@ editor.addEventListener("input", () => {
 editor.addEventListener("blur", () => {
   state.cursors = [];
   updateCursorStatus();
+  flushSessionPersist();
 });
 editor.addEventListener("click", (event) => {
   if (state.quickFilterSticky) {

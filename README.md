@@ -76,8 +76,11 @@ selected styles**. For large books, the editor displays up to 50 pages at a
 time. Use the up/down arrows beside Find, Replace, and Pause to move between
 sections. Page boundaries are marked with subtle dividers. Navigation keeps
 edits in every section; filters, Find/Replace, TXT saves, and narration operate
-on the full document. Applying filters reloads the full PDF and asks before
-discarding edits.
+on the full document. Applying filters keeps edited text and
+deletions, applies selected font styles and trim boundaries to attributed text
+in those edits, and uses the new filter settings when extracting sections that
+have not been edited. An empty style selection leaves font styles unchanged,
+so header/footer trimming can be applied on its own.
 
 Use the editor's Find and Replace controls for literal searches, or enable
 **Regex** for regular-expression search. Find and Replace All search the full
@@ -124,11 +127,11 @@ When PDF text is loaded, the editor preserves extracted font family, size, and
 bold/italic hints as editable rich-text runs where the local webview has a
 matching font available. Selecting text or placing the caret displays the
 corresponding PDF font style. Use **Filter this style** beside the font label to
-toggle that style off in the source PDF text; the editor asks before reloading
-the PDF if there are unsaved editor changes. Use `Ctrl+Z` immediately afterward
-to restore the prior filtered text and `Ctrl+Y` to reapply the filter. Inserted
-text generally inherits the surrounding style; the PDF's embedded font data
-itself is not installed or embedded.
+toggle that style in the Filters list and apply it to the document. Use `Ctrl+Z` immediately afterward
+to restore the prior filtered text and `Ctrl+Y` to reapply the filter. Pause
+markers are saved with the document session and included in TXT exports.
+Inserted text generally inherits the surrounding style; the PDF's embedded
+font data itself is not installed or embedded.
 
 The desktop application window uses `assets/icon.svg` as its icon.
 
