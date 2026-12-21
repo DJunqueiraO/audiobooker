@@ -134,10 +134,12 @@ next launch.
 ## Narration and exports
 
 Choose IVONA Ricardo and adjust the speed and pitch before playing the text or
-exporting audio or video. MP3 and MP4 exports include the entire filtered
-document across every PDF section, including saved edits, and synthesize speech
-in sentence-aware chunks to support long documents while preserving pause
-markers. MP4 contains the narration with a still image covering the video; choose
+exporting audio or video. MP3 and MP4 exports read only the text currently
+displayed in the EDIT area (the open section, up to 50 pages), including its
+filters and saved edits; they do not include other PDF sections. Select another
+section to export its text. Both formats synthesize speech in sentence-aware
+chunks to support long sections while preserving pause markers. MP4 contains the
+narration with a still image covering the video; choose
 the image on the first export, then click the workspace thumbnail to replace it.
 The selected image is remembered in application settings. Export buttons show
 synthesis and encoding progress until completion. Place the

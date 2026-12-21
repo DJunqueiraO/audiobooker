@@ -1391,9 +1391,7 @@ async function exportMedia(mediaType) {
       if (!await chooseVideoThumbnail()) return;
     }
     await syncCurrentSection();
-    const text = state.totalPages
-      ? (await window.pywebview.api.get_document_text()).text
-      : editorText();
+    const text = editorText();
     if (!text.trim()) return notify(`Add or load text before exporting ${isVideo ? "video" : "audio"}.`, true);
     const settings = narrationSettings(text);
     const started = await window.pywebview.api[
